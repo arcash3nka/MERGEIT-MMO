@@ -1,259 +1,187 @@
-# ЛР 1. Введение в ООП: классы, наследование, фабричный метод, итератор
+# ЛР 2. База, ландшафт, нейтральные объекты: Observer, Proxy, Strategy
 
 Курс «ММО РПГ с нуля», 3 семестр. Язык: C++17.
 
-Игровое поле-сетка, на котором стоят юниты трёх типов (по два вида в каждом).
-Юниты создаются только через фабрики, поле поддерживает глубокое копирование,
-перемещение и обход собственным итератором.
+Продолжение ЛР1: те же поле, фабрики, атрибуты и шесть видов юнитов. Добавлены база,
+три типа ландшафта, четыре нейтральных объекта и взаимодействие юнитов.
 
 ## Сборка и запуск
 
 Из корня проекта:
 
 ```bash
-mkdir -p build && g++ -std=c++17 -Wall -Wextra -I. $(find . -name "*.cpp") -o build/lab1 && ./build/lab1
+mkdir -p build && g++ -std=c++17 -Wall -Wextra -Isrc $(find src -name "*.cpp") -o build/lab2 && ./build/lab2
 ```
 
-Программа показывает меню: цифра 1–5 + Enter запускает сценарий, 0 — выход.
+Тесты (`assert`, без `-DNDEBUG`):
+
+```bash
+mkdir -p build && g++ -std=c++17 -Wall -Wextra -Isrc tests/tests.cpp $(find src -name "*.cpp" ! -path "src/main.cpp") -o build/tests && ./build/tests
+```
+
+Главный экран — песочница: слева цветная карта 20×20, справа меню и легенда, снизу журнал
+последних действий. Пункты 6 и 7 показывают список сценариев ЛР1 (1–5) или ЛР2 (6–9);
+выбранный сценарий идёт на весь экран, Enter возвращает назад. Нужен терминал примерно 105×45. Цвета — коды ANSI: работают в терминалах macOS / Linux и в Windows Terminal.
 
 ## Структура
 
 ```
-.
-├── main.cpp                  меню и 5 демонстрационных сценариев
-├── attributes/               классы-атрибуты
-│   ├── Health                здоровье (изменяемое, с проверками)
-│   ├── Armor                 броня (неизменяемая)
-│   └── Attack                атака (неизменяемая)
-├── units/                    иерархия юнитов
-│   ├── Unit                  абстрактный базовый класс
-│   ├── Infantry/             Infantry (абстр.) → Swordsman, Tank
-│   ├── Archer/               Archer (абстр.)   → Bowman, Crossbowman
-│   └── Cavalry/              Cavalry (абстр.)  → Lightcavalry, Heavycavalry
-├── factories/                фабричный метод
-│   ├── UnitFactory.h         абстрактная фабрика-создатель + enum UnitKind
-│   └── Infantry/Archer/CavalryFactory
-└── field/
-    └── GameField             поле + вложенный класс GameField::Iterator
+src/
+├── main.cpp                 главный экран (песочница), сценарии 1–9
+├── attributes/              Health, Armor, Attack
+├── units/                   Unit (+ UnitCategory) → Infantry / Archer / Cavalry → 6 видов
+├── factories/               UnitFactory + 3 фабрики (без изменений)
+├── field/                   GameField + Iterator, ConstIterator
+├── observer/                UnitEvent, IObserver, IObservable
+├── terrain/                 Terrain, Plain, Forest, Swamp, TerrainProxy, TerrainMap
+├── neutral/                 NeutralObject, TreasureChest, Trap, Altar, EnergySource
+│   └── strategies/          IInteractionStrategy + 5 стратегий
+├── base/                    Base
+├── game/                    GameController
+└── ui/                      Console: цвета, карта, разметка экрана, перехват std::cout
+tests/tests.cpp              модульные тесты
 ```
 
-Каждый класс — пара файлов `.h` / `.cpp`, заголовки защищены `#pragma once`.
-У `UnitFactory` только `.h`: все её методы либо `= default`, либо `= 0`, реализовывать нечего.
+Только `.h` у `UnitFactory`, `Terrain`, `IObserver`, `IObservable`, `IInteractionStrategy`:
+все их методы `= 0` или `= default`.
 
 ## Диаграмма классов
 
 ```mermaid
 classDiagram
-    class Health {
-        -int max_
-        -int cur_
-        +decrease(int amount)
-        +increase(int amount)
-        +isZero() bool
+    class IObservable {
+        <<interface>>
     }
-    class Armor {
-        -int value_
-        +reduceDamage(int damage) int
+    class IObserver {
+        <<interface>>
     }
-    class Attack {
-        -int value_
-        +calculateDamage(const Armor&) int
+    class Terrain {
+        <<abstract>>
     }
-
+    class NeutralObject {
+        <<abstract>>
+    }
+    class IInteractionStrategy {
+        <<interface>>
+    }
     class Unit {
         <<abstract>>
-        -Health health_
-        -Armor armor_
-        -Attack attack_
-        -int x_, y_
-        +takeDamage(int damage)
-        +attack(Unit& target) bool
-        +move(int x, int y)
-        +isAlive() bool
-        +getCategory()* string
-        +getType()* string
-        +clone()* unique_ptr~Unit~
     }
-    class Infantry <<abstract>>
-    class Archer <<abstract>>
-    class Cavalry <<abstract>>
 
+    IObservable <|.. Unit
+    IObserver <|.. Base
+    Unit --> IObserver : observers_
     Unit *-- Health
     Unit *-- Armor
     Unit *-- Attack
     Unit <|-- Infantry
     Unit <|-- Archer
     Unit <|-- Cavalry
-    Infantry <|-- Swordsman
-    Infantry <|-- Tank
-    Archer <|-- Bowman
-    Archer <|-- Crossbowman
-    Cavalry <|-- Lightcavalry
-    Cavalry <|-- Heavycavalry
 
-    class UnitFactory {
-        <<abstract>>
-        +createUnit(UnitKind, int x, int y)* unique_ptr~Unit~
-    }
-    UnitFactory <|-- InfantryFactory
-    UnitFactory <|-- ArcherFactory
-    UnitFactory <|-- CavalryFactory
+    GameField *-- Unit : cells_
+    UnitFactory ..> Unit : создаёт
 
-    class GameField {
-        -int width_, height_, maxUnits_, unitCount_
-        -vector~unique_ptr~Unit~~ cells_
-        +addUnit(unique_ptr~Unit~) bool
-        +spawnUnit(const UnitFactory&, UnitKind, int x, int y) bool
-        +removeUnit(int x, int y) bool
-        +moveUnit(int fx, int fy, int tx, int ty) bool
-        +getUnit(int x, int y) const Unit*
-        +begin() Iterator
-        +end() Iterator
-    }
-    class Iterator {
-        -vector~unique_ptr~Unit~~* data_
-        -size_t pos_
-        +operator*() Unit&
-        +operator++() Iterator&
-        +operator!=(const Iterator&) bool
-    }
-    GameField o-- Unit : владеет
-    GameField .. Iterator : вложенный класс
-    GameField ..> UnitFactory : использует
+    Terrain <|-- Plain
+    Terrain <|-- Forest
+    Terrain <|-- Swamp
+    Terrain <|-- TerrainProxy
+    TerrainProxy --> Terrain : real_
+    TerrainMap *-- Terrain
+    TerrainMap *-- TerrainProxy
+    TerrainMap *-- NeutralObject
+
+    NeutralObject <|-- TreasureChest
+    NeutralObject <|-- Trap
+    NeutralObject <|-- Altar
+    NeutralObject <|-- EnergySource
+    NeutralObject *-- IInteractionStrategy : strategy_
+    IInteractionStrategy <|.. DamageStrategy
+    IInteractionStrategy <|.. HealStrategy
+    IInteractionStrategy <|.. AttackBoostStrategy
+    IInteractionStrategy <|.. ArmorBoostStrategy
+    IInteractionStrategy <|.. ResourceStrategy
+
+    Base --> GameField : field_
+    Base --> TerrainMap : map_
+    Base ..> UnitFactory : createUnit
+    GameController *-- GameField
+    GameController *-- TerrainMap
+    GameController *-- Base
 ```
 
-`*` — чисто виртуальный метод (`= 0`).
+## Контракт
 
-## Атрибуты
+| Что | Правило |
+|---|---|
+| Урон | `max(0, (атака + бафф) − (броня + бафф + бонус клетки цели))`, считается только в `Armor::reduceDamage`. Ловушка бьёт в обход брони |
+| Позиция | источник истины — сетка `GameField`; `Unit::move` private, вызывает только поле (`friend`) |
+| Скорость | `max(1, floor(скорость вида × множитель текущей клетки))`; расстояние манхэттенское, проверяется только целевая клетка |
+| Отказ | все проверки до изменения состояния: при отказе координаты, база и поле не меняются |
+| ID | выдаётся при создании юнита, сохраняется при `clone()`: копия поля — снимок того же мира. Номер не переиспользуется, даже если юнита не поставили |
+| Копия поля | юниты свои, подписчиков у копий нет — база за копией не следит |
+| Flyweight | не используется: характеристики — константы в `.cpp` видов, как в ЛР1 |
 
-`Health`, `Armor`, `Attack` вынесены в отдельные классы, а не хранятся как `int`,
-чтобы правила для значений жили в одном месте:
+Скорость видов: Swordsman 2, Tank 1, Bowman 2, Crossbowman 2, Lightcavalry 4, Heavycavalry 3.
+Тяжёлые: Tank, Crossbowman, Heavycavalry.
 
-- **Health** — изменяемый, но с инвариантом `0 <= cur <= max`. Менять можно только
-  через `decrease` / `increase`: отрицательный аргумент — исключение, урон больше
-  здоровья — обрезается до 0, лечение выше максимума — до максимума.
-- **Armor**, **Attack** — неизменяемые: значение задаётся в конструкторе, сеттеров нет,
-  все методы `const`. Броня гасит фиксированную часть каждого удара и сама не меняется.
+| Клетка | Проход | Скорость | Защита |
+|---|---|---|---|
+| Равнина `.` | всем | ×1 | 0 |
+| Лес `^` | кроме тяжёлых | ×0.5 | +10 |
+| Болото `~` | всем | ×0.5 | 0 |
 
-Некорректные значения в конструкторах (максимальное здоровье `<= 0`, отрицательные броня
-или атака) — исключение `std::invalid_argument`: объект с неверными данными не создаётся.
-
-## Иерархия юнитов
-
-| Уровень | Классы | Что задаёт |
+| Объект | Эффект (стратегия) | Повторно |
 |---|---|---|
-| `Unit` (абстрактный) | — | общие данные и поведение: атрибуты, координаты, урон, атака, движение |
-| тип (абстрактный) | `Infantry`, `Archer`, `Cavalry` | категорию — `getCategory()` |
-| вид (конкретный) | 6 классов | характеристики, `getType()`, `clone()` |
+| Сундук `$` | ресурсы базе +100 | нет |
+| Ловушка `x` | урон 30 | нет |
+| Алтарь `A` | пехота — броня +10, лучники — атака +15, конница — атака +10 | да, бонус задаётся, не копится; действует до гибели |
+| Источник `+` | лечение +40, мёртвых не лечит | да |
 
-Характеристики:
+Объект срабатывает, когда юнит заканчивает ход на его клетке.
 
-| Вид | Тип | HP | Броня | Атака |
-|---|---|---|---|---|
-| Swordsman | Infantry | 100 | 5 | 25 |
-| Tank | Infantry | 200 | 50 | 10 |
-| Bowman | Archer | 100 | 5 | 30 |
-| Crossbowman | Archer | 100 | 10 | 50 |
-| Lightcavalry | Cavalry | 200 | 10 | 20 |
-| Heavycavalry | Cavalry | 200 | 30 | 30 |
+База: одна, в `(0, 0)`; ресурсы 200, юнит стоит 50; `health` и `defenseLevel` хранятся, но не используются.
+Юнитов убирают только через `Base::removeUnit` — иначе счётчик базы разойдётся с полем.
 
-`Unit` содержит атрибуты как поля (композиция, «имеет»), а виды наследуются от типов
-(наследование, «является»). Деструктор `Unit` виртуальный: юниты удаляются через
-указатель на базовый класс.
+## Паттерны
 
-## Порождающий паттерн: фабричный метод
+| Паттерн | Роли → классы | Зачем |
+|---|---|---|
+| Наблюдатель | Subject `IObservable` → `Unit`; Observer `IObserver` → `Base`; сообщение `UnitEvent` | база узнаёт о гибели в момент гибели, откуда бы ни пришёл урон; `Unit` не зависит от `Base` |
+| Заместитель | Subject `Terrain`; RealSubject `Plain` / `Forest` / `Swamp`; Proxy `TerrainProxy` | общие проверки (мёртвый не ходит, множитель > 0, бонус ≥ 0) и лог в одном месте; `TerrainMap` отдаёт наружу только прокси |
+| Стратегия | Strategy `IInteractionStrategy` → 5 стратегий; Context `NeutralObject` | один алтарь по-разному действует на разные категории: выбор стратегии отделён от её выполнения |
 
-`UnitFactory` объявляет фабричный метод `createUnit(UnitKind kind, int x, int y)`,
-конкретные фабрики решают, какой класс создать:
+Из ЛР1 остались фабричный метод (теперь его вызывает `Base::createUnit`) и итератор (добавлен `ConstIterator`).
 
-| Участник паттерна | В лабе |
-|---|---|
-| Creator | `UnitFactory` |
-| ConcreteCreator | `InfantryFactory`, `ArcherFactory`, `CavalryFactory` |
-| Product | `Unit` |
-| ConcreteProduct | `Swordsman`, `Tank`, `Bowman`, `Crossbowman`, `Lightcavalry`, `Heavycavalry` |
+Журнал главного экрана: классы печатают в `std::cout` как обычно, а `OutputCapture` (RAII)
+на время действия подменяет буфер потока и возвращает его в деструкторе. Классы об экране не знают.
 
-`enum class UnitKind { Light, Heavy }` выбирает вид внутри типа. Любое значение подходит
-любой фабрике, поэтому попросить у пехотной фабрики лучника невозможно в принципе.
-
-### Почему фабричный метод, а не абстрактная фабрика
-
-Абстрактная фабрика нужна, когда создаются **семейства** связанных объектов, которые
-должны сочетаться друг с другом (например, «Армия Севера» = северный мечник + северный
-лучник + северная конница). В этой лабе семейств нет: есть одна иерархия юнитов, и нужно
-лишь спрятать выбор конкретного класса. Для этого достаточно одного фабричного метода,
-а абстрактная фабрика дала бы лишние классы без пользы.
-
-Что даёт паттерн:
-
-- `GameField` и `main` не подключают заголовки конкретных юнитов — они знают только
-  `UnitFactory` и `UnitKind`. Поле создаёт юнитов через `spawnUnit(factory, kind, x, y)`.
-- Конкретные классы подключаются только в `.cpp` своей фабрики.
-- Новый вид юнита добавляется новым классом и правкой одной фабрики — поле и остальной
-  код не меняются (OCP); код зависит от абстракции `UnitFactory`, а не от конкретных
-  классов (DIP).
-
-## Игровое поле `GameField`
-
-Сетка `width x height` хранится одним вектором `std::vector<std::unique_ptr<Unit>>`,
-клетка `(x, y)` лежит по индексу `y * width + x`, пустая клетка — `nullptr`.
-Поле владеет юнитами: удаляется поле — удаляются его юниты.
-
-Обработка ошибок:
-
-| Ситуация | Реакция |
-|---|---|
-| координаты вне поля | исключение `std::out_of_range` (ошибка вызывающего кода) |
-| клетка занята / достигнут `maxUnits` | `false` (обычная игровая ситуация) |
-
-### Правило пяти
-
-| Метод | Что делает |
-|---|---|
-| конструктор копирования | **глубокое** копирование: для каждого юнита вызывается `clone()`, копия получает своих юнитов |
-| присваивание копированием | copy-and-swap: копия во временный объект, затем перемещение в `*this`; при исключении `*this` не меняется |
-| конструктор перемещения | забирает вектор клеток, юниты не копируются; источник остаётся пустым полем `0x0` |
-| присваивание перемещением | то же для уже существующего поля; старые юниты удаляются автоматически |
-| деструктор | `= default`: `unique_ptr` в каждой клетке сам удаляет юнита |
-
-Копирование нельзя доверить компилятору: `unique_ptr` не копируется, а с обычными
-указателями получилось бы поверхностное копирование (два поля на одних и тех же юнитах).
-`clone()` — «виртуальный конструктор копирования»: поле видит только `Unit*`, а нужный
-тип копии знает сам объект.
-
-## Итератор
-
-`GameField::Iterator` — вложенный класс, обходит **только непустые клетки**.
-Хранит указатель на вектор клеток поля и текущую позицию, пустые клетки пропускает сам
-(`skipEmpty`). `begin()` — первый юнит, `end()` — позиция за последней клеткой.
-
-- операторы: `*`, `->`, префиксный и постфиксный `++`, `==`, `!=`;
-- типы `iterator_category`, `value_type` и др. делают итератор совместимым со STL;
-- работает `for (Unit& unit : field)` и стандартные алгоритмы (`std::count_if`);
-- конструктор итератора `private`, создаёт итераторы только поле (`friend class GameField`);
-- удаление во время обхода безопасно: `removeUnit` не меняет размер вектора, а только
-  ставит `nullptr` в клетку. Итератор сдвигается до удаления (`auto current = it++`).
+Подвохи, которые закрывает код:
+- копирующий конструктор `Unit` не копирует подписчиков;
+- `notify` обходит копию списка, поэтому отписка в колбэке безопасна;
+- `Destroyed` отправляется один раз, при переходе «жив → мёртв»;
+- база в колбэке не удаляет юнита: мёртвых убирает `GameController` после действия;
+- `~Base()` отписывается от юнитов; в `GameController` поле объявлено раньше базы, поэтому удаляется позже.
 
 ## Демонстрационные сценарии
 
-Каждый сценарий создаёт своё поле, поэтому их можно запускать в любом порядке.
-
 | № | Сценарий | Что показывает |
 |---|---|---|
-| 1 | создание поля и наполнение через фабрики | `spawnUnit`, занятая клетка, лимит, выход за границы, `moveUnit` |
-| 2 | глубокое копирование | копию бьём и удаляем из неё юнита — оригинал не меняется, адреса юнитов разные |
-| 3 | перемещение | источник пуст, адрес юнита после перемещения тот же — ничего не скопировано |
-| 4 | обход итератором | «дождь стрел» по всем юнитам через range-for, подсчёт живых `std::count_if` |
-| 5 | удаление во время обхода | погибшие удаляются прямо в цикле обхода |
+| 1–5 | сценарии ЛР1 | фабрики, глубокое копирование, перемещение, итератор, удаление при обходе |
+| 6 | база | создание через фабрики; отказы: лес для Tank, занятая клетка, клетка базы, лимит — без частично созданного юнита |
+| 7 | ландшафт | равнина ×1, болото ×0.5, отказ по скорости и по проходимости — позиция не меняется; бонус леса не копится |
+| 8 | объекты | алтарь для трёх категорий, сундук, ловушка, источник; повторный алтарь не усиливает |
+| 9 | гибель | `Damaged` / `Destroyed`, лимит освобождается один раз, защита леса, копия поля без подписок |
+| — | главный экран | спавн, ход, атака вручную; вывод классов попадает в журнал |
 
 ## Соответствие критериям оценки
 
-| № | Требование | Баллы | Где |
+| № | Требование | Вес | Где |
 |---|---|---|---|
-| 1 | Основные требования класса поля | 15 | `field/GameField` |
-| 2 | Основные требования классов юнитов | 15 | `units/` |
-| 3 | Программа разбита на файлы | 5 | `.h` / `.cpp` на каждый класс |
-| 4 | Конструкторы копирования и перемещения | 15 | `GameField` — правило пяти, `clone()` у юнитов |
-| 5 | Классы для атрибутов | 15 | `attributes/` |
-| 6 | Паттерн «Фабричный метод» | 25 | `factories/` |
-| 7 | Итератор для поля | 10 | `GameField::Iterator` |
+| 1 | Класс Base: создание через фабрику, учёт, характеристики | 10 | `base/Base` |
+| 2 | Ландшафт: 3 типа, общий интерфейс, проход / скорость / защита | 10 | `terrain/` |
+| 3 | Нейтральные объекты: 4 типа, общий интерфейс | 10 | `neutral/` |
+| 4 | Три операции взаимодействия | 5 | ресурсы, урон, усиление, лечение — `neutral/strategies/` |
+| 5 | Наблюдатель | 20 | `observer/`, `Unit`, `Base` |
+| 6 | Заместитель | 20 | `terrain/TerrainProxy`, `TerrainMap::terrainAt` |
+| 7 | Стратегия | 20 | `neutral/Altar`, `neutral/strategies/` |
+| 8 | Взаимодействие юнитов | 5 | `Unit::attack`, `GameController::attack` |
