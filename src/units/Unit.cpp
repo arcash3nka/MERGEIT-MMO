@@ -189,7 +189,8 @@ void Unit::unsubscribe(IObserver* observer) {
 
 void Unit::notify(const UnitEvent& event) {
     // обходим КОПИЮ списка: наблюдатель может отписаться прямо в onUnitEvent,
-    // а менять вектор во время его обхода нельзя — итераторы станут недействительными
+    // а менять вектор во время его обхода нельзя
+    // итератораторам бб
     std::vector<IObserver*> copy = observers_;
     for (IObserver* observer : copy) {
         observer->onUnitEvent(event); // виртуальный вызов: конкретный наблюдатель решает сам

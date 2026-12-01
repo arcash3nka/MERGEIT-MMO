@@ -1,14 +1,14 @@
 #pragma once
-#include <memory>   // std::unique_ptr
-#include <string>   // std::string
-#include <vector>   // std::vector
+#include <memory> // std::unique_ptr
+#include <string> // std::string
+#include <vector> // std::vector
 #include "attributes/Armor.h"
 #include "attributes/Attack.h"
 #include "attributes/Health.h"
 #include "observer/IObservable.h"
 
-// категория войск: по ней алтарь выбирает стратегию
-// enum надёжнее строки: опечатку в "Archer" компилятор не заметит, а в UnitCategory::Archer — заметит
+// категория войск
+// по ней алтарь выбирает стратегию
 enum class UnitCategory {
     Infantry,
     Archer,
@@ -16,37 +16,38 @@ enum class UnitCategory {
 };
 
 // абстрактный класс для всех юнитов игры
-// IObservable: на юнита можно подписаться и получать его события (паттерн «Наблюдатель»)
+// IObservable: на юнита можно подписаться и получать его события
 class Unit : public IObservable {
 private:
     // счётчик для выдачи ID; static — один на весь класс
     static int nextId_;
+    // стабильный ID: не меняется всю жизнь юнита и сохраняется при clone()
+    int id_;
 
-    int id_; // стабильный ID: не меняется всю жизнь юнита и сохраняется при clone()
-
-    // общие параметры всех юнитов. private: наследники не трогают их напрямую,
-    // а передают значения через конструктор Unit
+    // общие параметры всех юнитов
     Health health_;
     Armor armor_;
     Attack attack_;
-    int speed_; // базовая скорость: сколько клеток юнит проходит за ход по равнине
+    int speed_; // сколько клеток юнит может пройти за один ход
 
-    // бонусы от алтаря: задаются, а не прибавляются, поэтому не накапливаются
+    // бонусы от алтаря
+    // бонусы задаются, но не копятся
     int attackBonus_;
     int armorBonus_;
 
     // позиция юнита на карте
-    // источник истины — сетка GameField, здесь копия для удобства (x(), y())
     int x_;
     int y_;
 
-    // подписчики: юнит ими НЕ владеет, только знает о них
+    // подписчики
+    // только вектор указателей
     std::vector<IObserver*> observers_;
 
     // менять позицию может только поле: иначе координаты в юните и клетка в сетке разойдутся
     void move(int newX, int newY);
 
-    // friend: GameField получает доступ к private-части Unit (нужен ему только move)
+    // friend: GameField получает доступ к private-части Unit
+    // нужен только move
     friend class GameField;
 
 protected:
@@ -55,30 +56,33 @@ protected:
 
     // копирование: всё, КРОМЕ подписчиков — у копии их нет
     // иначе юниты копии поля слали бы события той же базе, и гибель посчиталась бы дважды
-    // protected: копирует только clone() наследников, снаружи юнита не скопировать
     Unit(const Unit& other);
 
 public:
-    // присваивание юнитов не нужно и опасно (подписчики) — запрещаем
+    // запрет на присваивание юнитов
     Unit& operator=(const Unit&) = delete;
 
-    // virtual: юниты удаляются через указатель на Unit (unique_ptr<Unit>)
+    // virtual: юниты удаляются через указатель на Unit - unique_ptr<Unit>
     // без virtual удалилась бы только часть Unit, а часть наследника — нет
     virtual ~Unit() = default;
 
-    // получить уже посчитанный урон; шлёт Damaged, а при гибели — Destroyed (ровно один раз)
+    // получить уже посчитанный урон
+    // шлёт Damaged, а при гибели Destroyed
     void takeDamage(int damage);
-    // лечение; false — если юнит мёртв (мёртвых не лечим)
+    // лечение
+    // false если юнит мертв
     bool heal(int amount);
-    // атака другого юнита; targetBonus — бонус защиты клетки, на которой стоит цель
-    // false — если кто-то мёртв или цель — он сам
+    // атака другого юнита
+    // targetBonus — бонус защиты клетки, на которой стоит цель
     bool attack(Unit& target, int targetBonus = 0);
 
-    // бафф задаётся, а не прибавляется: повторный алтарь не усиливает бесконечно
+    // бафф задаётся, а не прибавляется
+    // повторный алтарь не усиливает бесконечно
     void setAttackBonus(int bonus);
     void setArmorBonus(int bonus);
 
-    bool isAlive() const; // проверка здоровья юнита
+    // проверка здоровья юнита
+    bool isAlive() const;
 
     int id() const;
     int health() const; // получить текущее количество hp
@@ -91,7 +95,7 @@ public:
     int x() const; // получить x координату
     int y() const; // получить y координату
 
-    // категория строкой — для вывода; не виртуальная, переводит category() в текст
+    // категория строкой — для вывода
     std::string getCategory() const;
 
     // = 0: реализацию делает каждый наследник
@@ -105,6 +109,6 @@ public:
 
     // ===== IObservable =====
     void subscribe(IObserver* observer) override; // nullptr и повторная подписка игнорируются
-    void unsubscribe(IObserver* observer) override; // отписка того, кого нет, — не ошибка
-    void notify(const UnitEvent& event) override;
+    void unsubscribe(IObserver* observer) override; // отписка
+    void notify(const UnitEvent& event) override; // уведомление подписчикам
 };

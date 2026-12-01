@@ -3,21 +3,22 @@
 
 // тип события юнита
 enum class UnitEventType {
-    Created,   // юнит создан и поставлен на поле
-    Damaged,   // юнит получил урон
-    Destroyed  // юнит погиб (отправляется ровно один раз)
+    Created,
+    Damaged,
+    Destroyed
 };
 
-// событие, которое юнит отправляет подписчикам (паттерн «Наблюдатель»)
-// данные лежат в самом событии (push-модель): подписчику не нужно обращаться к юниту
+// событие, которое юнит отправляет подписчикам
+// данные лежат в самом событии (push-модель)
+// подписчику не нужно обращаться к юниту
 class UnitEvent {
 private:
     UnitEventType type_;
     int unitId_;
     int damage_;
-    long timestamp_;
+    long timestamp_; // порядковый номер события
 
-    // номер следующего события — «логическое время»
+    // номер следующего события
     // static: один счётчик на весь класс, а не у каждого события свой
     static long nextTimestamp_;
 
@@ -26,7 +27,7 @@ public:
 
     UnitEventType type() const;
     int unitId() const;
-    int damage() const; // для Damaged — сколько hp потерял юнит, для остальных 0
+    int damage() const; // для Damaged — сколько hp потерял юнит
     long timestamp() const; // порядковый номер события
 
     std::string typeName() const; // "Created" / "Damaged" / "Destroyed" — для логов

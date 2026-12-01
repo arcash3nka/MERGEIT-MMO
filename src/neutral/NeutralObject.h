@@ -23,7 +23,6 @@ public:
     virtual ~NeutralObject() = default;
 
     // юнит закончил ход на клетке объекта
-    // false — объект уже использован или юнит мёртв: ничего не произошло
     virtual bool interact(Unit& unit, Base& base) = 0;
 
     virtual std::string name() const = 0;

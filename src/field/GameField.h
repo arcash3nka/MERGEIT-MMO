@@ -1,8 +1,8 @@
 #pragma once
 #include <memory>
 #include <vector>
-#include <cstddef>    // std::size_t, std::ptrdiff_t
-#include <iterator>   // std::forward_iterator_tag
+#include <cstddef>
+#include <iterator>
 #include "factories/UnitFactory.h"
 #include "units/Unit.h"
 
@@ -76,8 +76,6 @@ public:
     // + есть доступ к private
     // сам класс независим и по сути лежит как будто в папке, только в поле gamefield
 
-    // по сути своей итератор - это закладка, которая бегает по полю
-    // операторы сравнения также сравнивают не юнитов, а итераторы
     // по сути каждый итератор отвечает за КАЖДОЕ действие на поле
     // то есть если два юнита двигаются, то цикл будет создавать два итератора
     class Iterator {
@@ -112,7 +110,6 @@ public:
     };
 
     // ============== Итератор только для чтения ==============
-    // то же, что Iterator, но отдаёт const Unit&: через него юнита не изменить
     // нужен, чтобы обходить const GameField& (например, при выводе на экран)
     class ConstIterator {
     private:

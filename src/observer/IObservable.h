@@ -1,9 +1,8 @@
 #pragma once
 #include "observer/IObserver.h"
 
-// наблюдаемый: тот, на кого подписываются (паттерн «Наблюдатель»)
+// наблюдаемый: тот, на кого подписываются
 // список подписчиков хранит именно он, а не наблюдатель
-// только .h: все методы либо = default, либо = 0
 class IObservable {
 public:
     virtual ~IObservable() = default;
