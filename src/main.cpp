@@ -1,6 +1,5 @@
 #include <algorithm> // std::count_if, std::all_of
 #include <deque>     // std::deque — журнал: добавляем в конец, старое убираем из начала
-#include <functional> // std::function
 #include <iostream>
 #include <memory> // std::make_unique, std::unique_ptr
 #include <sstream> // std::istringstream — разбор чисел из введённой строки
@@ -13,9 +12,11 @@
 #include "factories/CavalryFactory.h"
 #include "factories/InfantryFactory.h"
 #include "field/GameField.h"
+#include "game/GameFacade.h"
 #include "game/GameMediator.h"
 #include "neutral/Altar.h"
 #include "neutral/EnergySource.h"
+#include "neutral/NeutralObject.h"
 #include "neutral/Trap.h"
 #include "neutral/TreasureChest.h"
 #include "ui/Console.h"
@@ -66,7 +67,21 @@ namespace {
         "....................",
     };
     constexpr int kSandboxMaxUnits = 10;
-    constexpr std::size_t kJournalSize = 12; // сколько последних строк журнала видно
+    constexpr std::size_t kJournalSize = 16; // сколько последних строк журнала видно
+
+    // ЛР3: карта сценариев 10–14 — побольше, чтобы было где строить
+    const std::vector<std::string> kLab3Layout = {
+        "..........",
+        "..^^......",
+        "..^^..~~..",
+        "......~~..",
+        "..........",
+        "......^...",
+        "..........",
+        "..........",
+    };
+    constexpr int kLab3MaxUnits = 6;
+    constexpr int kMissingId = 100000; // заведомо несуществующий ID для проверок отказа
 }
 
 /*
@@ -83,9 +98,18 @@ namespace {
 8. Нейтральные объекты и Strategy: один алтарь — разные категории
 9. Гибель юнита: Observer, однократное освобождение лимита, копия без подписок
 
-Главный экран — песочница: слева карта, справа меню, снизу журнал.
-Сценарии запускаются из меню на весь экран и идут по шагам (ScenarioScreen):
-каждый шаг — отдельный экран, Enter — следующий шаг, q — назад в меню.
+Сценарии ЛР3 (текстовые команды через GameFacade::processInput):
+10. create и stats: Command + Chain of Responsibility + Facade
+11. Ход и атака по реальным ID: прежний ландшафт и одна формула урона, лечение
+12. Здания, исследование, производство: координация в GameMediator
+13. Сбор ресурсов и распределение: повтор события, единый учёт ресурсов
+14. Ошибки ввода и отказы без побочных изменений
+
+Главный экран — игра ЛР3: слева карта, справа база и подсказка, снизу журнал.
+Игрок вводит текстовые команды; они идут в GameFacade::processInput.
+Служебные слова программы (не игры): scenarios, new, quit.
+Сценарии запускаются на весь экран и идут по шагам (ScenarioScreen):
+каждый шаг — отдельный экран, Enter — следующий шаг, q — назад в игру.
 Каждый сценарий создаёт СВОЙ мир, поэтому их можно запускать
 в любом порядке и сколько угодно раз
 */
@@ -129,6 +153,7 @@ void setWorldView(ScenarioScreen& screen, const GameMediator& world) {
         },
         [&world]() {
             Lines lines = {ui::baseLine(world)};
+            append(lines, ui::buildingLines(world)); // ЛР3; в сценариях ЛР2 зданий нет — строк не будет
             append(lines, ui::unitLines(world));
             return lines;
         });
@@ -630,6 +655,355 @@ void scenDeath() {
     screen.run();
 }
 
+// ===================== ЛР3: общее для сценариев и игры =====================
+// выполнить строку так, как её ввёл бы игрок: ввод, логи классов, итог ✓ / ✗
+// путь один и для сценариев, и для главного экрана: processInput -> цепочка -> команда -> фасад
+ActionResult play(GameFacade& game, const std::string& input) {
+    std::cout << "> " << input << "\n";
+    ActionResult result = game.processInput(input);
+    for (const std::string& line : ui::resultLines(result)) {
+        std::cout << line << "\n";
+    }
+    return result;
+}
+
+// ID юнитов сквозные на всю программу: после других сценариев первый юнит уже не #1
+// поэтому сценарий берёт НАСТОЯЩИЙ ID по клетке, а не угадывает число
+int unitIdAt(const GameFacade& game, int x, int y) {
+    const Unit* unit = game.world().field().getUnit(x, y);
+    return unit ? unit->id() : -1;
+}
+
+int objectIdAt(const GameFacade& game, int x, int y) {
+    const NeutralObject* object = game.world().map().getNeutralObjectAt(x, y);
+    return object ? object->id() : -1;
+}
+
+const Unit* unitAt(const GameFacade& game, int x, int y) {
+    return game.world().field().getUnit(x, y);
+}
+
+// снимок всего, что может изменить команда: ресурсы, склады, здания, юниты с позициями и hp
+// равные снимки до и после — значит, отказ не оставил побочных изменений
+std::string snapshot(const GameFacade& game) {
+    const Base& base = game.world().base();
+    std::string text = "res " + std::to_string(base.resources()) + " total " + std::to_string(base.totalResources())
+                     + " units " + std::to_string(base.unitCount()) + " buildings "
+                     + std::to_string(base.buildings().size());
+    for (const Unit& unit : game.world().field()) {
+        text += " #" + std::to_string(unit.id()) + "@" + std::to_string(unit.x()) + "," + std::to_string(unit.y())
+              + ":" + std::to_string(unit.health());
+    }
+    return text;
+}
+
+// ===================== Сценарии ЛР3 =====================
+
+// 10. create и stats: строка -> цепочка -> команда -> фасад -> посредник -> прежние классы
+void scenCreateAndStats() {
+    ScenarioScreen screen("ЛР3 · 10. Команды create и stats");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    const Base& base = game.world().base();
+    setWorldView(screen, game.world());
+
+    screen.addStep("stats — пустая база",
+        "Строка проходит по цепочке: Create, Move, Attack… — каждый обработчик видит чужое слово и передаёт "
+        "дальше; StatsHandler узнаёт «stats» и создаёт StatsCommand. Команда вызывает GameFacade::getStats — "
+        "только чтение.",
+        [&]() {
+            ActionResult result = play(game, "stats");
+            std::cout << ui::check(result.ok() && base.unitCount() == 0 && base.resources() == 200,
+                                   "юнитов 0, ресурсов 200") << "\n";
+        });
+    screen.addStep("create unit swordsman at 5,5",
+        "CreateHandler -> CreateUnitCommand -> GameFacade::createUnit -> GameMediator -> прежняя фабрика пехоты "
+        "и Base::createUnit: лимит, клетка через Proxy, подписка Observer. Юнит стоит 50.",
+        [&]() {
+            ActionResult result = play(game, "create unit swordsman at 5,5");
+            std::cout << ui::check(result.ok() && base.unitCount() == 1 && base.resources() == 150,
+                                   "Swordsman на (5, 5), ресурсов 150") << "\n";
+        });
+    screen.addStep("bowman в лес, tank в лес",
+        "Лёгкого лучника лес пускает. Тяжёлого танка — нет: отказ даёт прокси клетки ДО оплаты, "
+        "поэтому платим только за лучника.",
+        [&]() {
+            ActionResult bowman = play(game, "create unit bowman at 6,5");
+            ActionResult tank = play(game, "create unit tank at 2,1");
+            std::cout << ui::check(bowman.ok() && !tank.ok() && base.unitCount() == 2 && base.resources() == 100,
+                                   "Bowman создан, Tank нет; ресурсов 100") << "\n";
+        });
+    screen.addStep("stats units и stats unit <id>",
+        "Просмотр юнитов: позиции, ландшафт, hp, атака, броня. Обход поля — const-итератор ЛР1. "
+        "ID берём настоящий — тот, что выдал юниту счётчик Unit.",
+        [&]() {
+            std::string before = snapshot(game);
+            ActionResult all = play(game, "stats units");
+            ActionResult one = play(game, "stats unit " + std::to_string(unitIdAt(game, 5, 5)));
+            std::cout << ui::check(all.ok() && one.ok() && snapshot(game) == before,
+                                   "оба запроса выполнены, мир не изменился") << "\n";
+        });
+    screen.run();
+}
+
+// 11. Ход и атака по реальным ID; лечение
+void scenMoveAttackHeal() {
+    ScenarioScreen screen("ЛР3 · 11. Ход, атака и лечение по ID");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    const Base& base = game.world().base();
+    setWorldView(screen, game.world());
+    int crossbowman = -1;
+    int swordsman = -1;
+
+    screen.addStep("Два юнита",
+        "Crossbowman (атака 50, тяжёлый) и Swordsman (hp 100, броня 5). Дальше команды получают их ID.",
+        [&]() {
+            play(game, "create unit crossbowman at 1,0");
+            play(game, "create unit swordsman at 4,0");
+            crossbowman = unitIdAt(game, 1, 0);
+            swordsman = unitIdAt(game, 4, 0);
+            std::cout << ui::check(crossbowman > 0 && swordsman > 0, "Crossbowman #" + std::to_string(crossbowman)
+                                   + ", Swordsman #" + std::to_string(swordsman)) << "\n";
+        });
+    screen.addStep("move: ход на 2 клетки",
+        "MoveUnitCommand -> фасад -> посредник находит юнита по ID и вызывает прежний ход ЛР2: скорость от "
+        "текущей клетки, проходимость через Proxy, занятость.",
+        [&]() {
+            ActionResult result = play(game, "move unit " + std::to_string(crossbowman) + " to 3,0");
+            std::cout << ui::check(result.ok() && unitIdAt(game, 3, 0) == crossbowman, "Crossbowman в (3, 0)") << "\n";
+        });
+    screen.addStep("move: два отказа",
+        "Слишком далеко и тяжёлый в лес. Отказ не меняет ни координаты юнита, ни занятость клеток.",
+        [&]() {
+            std::string before = snapshot(game);
+            ActionResult far = play(game, "move unit " + std::to_string(swordsman) + " to 4,4");
+            ActionResult forest = play(game, "move unit " + std::to_string(crossbowman) + " to 3,1");
+            std::cout << ui::check(!far.ok() && !forest.ok() && snapshot(game) == before,
+                                   "оба хода отклонены, все на местах") << "\n";
+        });
+    screen.addStep("attack: одна формула урона",
+        "Посредник передаёт атаку в прежний Unit::attack: урон = max(0, 50 - 5) = 45. Броня вычитается один раз — "
+        "в Armor::reduceDamage. База получает событие Damaged.",
+        [&]() {
+            ActionResult result = play(game, "attack unit " + std::to_string(crossbowman) + " target "
+                                                 + std::to_string(swordsman));
+            std::cout << ui::check(result.ok() && unitAt(game, 4, 0)->health() == 55, "hp Swordsman 100 -> 55") << "\n";
+        });
+    screen.addStep("heal: лечение соседа, не выше максимума",
+        "Посредник применяет прежнюю HealStrategy (+25). Второй раз 80 + 25 = 105, но Health не даёт "
+        "превысить максимум 100. Третий раз — отказ: юнит здоров.",
+        [&]() {
+            std::string command = "heal unit " + std::to_string(crossbowman) + " target " + std::to_string(swordsman);
+            ActionResult first = play(game, command);
+            ActionResult second = play(game, command);
+            ActionResult third = play(game, command);
+            std::cout << ui::check(first.ok() && second.ok() && !third.ok() && unitAt(game, 4, 0)->health() == 100,
+                                   "hp 55 -> 80 -> 100, третье лечение отклонено") << "\n";
+        });
+    screen.addStep("Гибель: лимит освобождается один раз",
+        "Три удара по 45: на третьем hp 0, юнит шлёт Destroyed один раз, посредник убирает его с поля. "
+        "Четвёртая атака по тому же ID — отказ «нет юнита», счётчик базы не меняется.",
+        [&]() {
+            std::string command = "attack unit " + std::to_string(crossbowman) + " target " + std::to_string(swordsman);
+            for (int i = 0; i < 3; ++i) {
+                play(game, command);
+            }
+            ActionResult again = play(game, command);
+            std::cout << ui::check(!again.ok() && base.unitCount() == 1 && unitAt(game, 4, 0) == nullptr,
+                                   "юнитов 1, повторная атака отклонена") << "\n";
+        });
+    screen.run();
+}
+
+// 12. Здания, исследование, производство
+void scenBuildResearchProduce() {
+    ScenarioScreen screen("ЛР3 · 12. Здания, исследование, производство");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    game.placeObject(7, 0, std::make_unique<TreasureChest>());
+    const Base& base = game.world().base();
+    setWorldView(screen, game.world());
+    int worker = -1;
+
+    screen.addStep("Юнит и сундук: ресурсы на стройку",
+        "Создаём Swordsman рядом с сундуком и собираем ресурсы: 200 - 50 + 100 = 250.",
+        [&]() {
+            play(game, "create unit swordsman at 6,0");
+            worker = unitIdAt(game, 6, 0);
+            play(game, "collect unit " + std::to_string(worker) + " from " + std::to_string(objectIdAt(game, 7, 0)));
+            std::cout << ui::check(base.resources() == 250, "ресурсов 250") << "\n";
+        });
+    screen.addStep("build barracks at 3,3, build forge at 5,4",
+        "BuildHandler -> BuildBuildingCommand -> фасад -> посредник проверяет карту -> база проверяет клетку и "
+        "цену и только потом строит и списывает. Номера зданий: #1 и #2.",
+        [&]() {
+            ActionResult barracks = play(game, "build barracks at 3,3");
+            ActionResult forge = play(game, "build forge at 5,4");
+            int cost = buildingInfo(BuildingType::Barracks).cost + buildingInfo(BuildingType::Forge).cost;
+            std::cout << ui::check(barracks.ok() && forge.ok() && base.buildings().size() == 2
+                                       && base.resources() == 250 - cost,
+                                   "два здания, ресурсов " + std::to_string(250 - cost)) << "\n";
+        });
+    screen.addStep("research attack_upgrade",
+        "Исследование оплачивает склад кузницы, поэтому сначала выделяем ресурсы. Бонус получают и УЖЕ "
+        "живые юниты: атака Swordsman растёт.",
+        [&]() {
+            const TechnologyInfo& tech = technologyInfo(Technology::AttackUpgrade);
+            play(game, "distribute " + std::to_string(tech.cost) + " to 2");
+            ActionResult result = play(game, "research attack_upgrade");
+            int attack = unitAt(game, 6, 0)->attackPower();
+            std::cout << ui::check(result.ok() && attack == 25 + tech.attackBonus,
+                                   "атака Swordsman 25 -> " + std::to_string(attack)) << "\n";
+        });
+    screen.addStep("stats дважды — ничего не копится",
+        "Показ статистики ничего не меняет, а бонус исследования задаётся, а не прибавляется.",
+        [&]() {
+            int before = unitAt(game, 6, 0)->attackPower();
+            play(game, "stats research");
+            play(game, "stats research");
+            std::cout << ui::check(unitAt(game, 6, 0)->attackPower() == before, "атака та же") << "\n";
+        });
+    screen.addStep("produce swordsman in 1",
+        "Посредник координирует: здание (умеет ли пехоту?) -> свободная соседняя клетка -> прежняя фабрика -> "
+        "база (лимит, Proxy, Observer) -> оплата со склада казармы. Новый юнит сразу с бонусом исследования.",
+        [&]() {
+            play(game, "distribute " + std::to_string(Base::unitCost()) + " to 1");
+            ActionResult result = play(game, "produce swordsman in 1");
+            const Unit* produced = unitAt(game, 4, 3);
+            std::cout << ui::check(result.ok() && produced && produced->attackPower() == unitAt(game, 6, 0)->attackPower()
+                                       && base.findBuilding(1)->stock() == 0 && base.unitCount() == 2,
+                                   "Swordsman в (4, 3) с тем же бонусом, склад казармы 0") << "\n";
+        });
+    screen.addStep("produce bowman in 1 — отказ",
+        "Казарма производит только пехоту. Проверка до любых изменений: ни юнита, ни списания.",
+        [&]() {
+            std::string before = snapshot(game);
+            ActionResult result = play(game, "produce bowman in 1");
+            std::cout << ui::check(!result.ok() && snapshot(game) == before, "мир не изменился") << "\n";
+        });
+    screen.run();
+}
+
+// 13. Сбор ресурсов и распределение
+void scenCollectDistribute() {
+    ScenarioScreen screen("ЛР3 · 13. Сбор ресурсов и распределение");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    game.placeObject(7, 0, std::make_unique<TreasureChest>());
+    game.placeObject(5, 1, std::make_unique<Trap>());
+    const Base& base = game.world().base();
+    setWorldView(screen, game.world());
+    int worker = -1;
+    int chest = objectIdAt(game, 7, 0);
+    int trap = objectIdAt(game, 5, 1);
+
+    screen.addStep("stats objects и юнит у сундука",
+        "У нейтральных объектов теперь есть ID — по нему команда collect находит объект.",
+        [&]() {
+            play(game, "stats objects");
+            play(game, "create unit swordsman at 6,0");
+            worker = unitIdAt(game, 6, 0);
+            std::cout << ui::check(worker > 0 && base.resources() == 150, "юнит рядом с сундуком, ресурсов 150") << "\n";
+        });
+    screen.addStep("collect: сундук",
+        "Посредник проверяет, что юнит рядом и объект даёт ресурсы, и вызывает прежний interact сундука — "
+        "работает ResourceStrategy.",
+        [&]() {
+            ActionResult result = play(game, "collect unit " + std::to_string(worker) + " from " + std::to_string(chest));
+            std::cout << ui::check(result.ok() && base.resources() == 250, "ресурсов 150 -> 250") << "\n";
+        });
+    screen.addStep("collect ещё раз — повтор события",
+        "Сундук одноразовый: второй сбор отклонён, ресурсы не начислены повторно.",
+        [&]() {
+            ActionResult result = play(game, "collect unit " + std::to_string(worker) + " from " + std::to_string(chest));
+            std::cout << ui::check(!result.ok() && base.resources() == 250, "ресурсов по-прежнему 250") << "\n";
+        });
+    screen.addStep("collect с ловушки — отказ",
+        "Ловушка не источник ресурсов: givesResources() у неё false. Посредник отказывает до interact — "
+        "ловушка не срабатывает.",
+        [&]() {
+            std::string before = snapshot(game);
+            ActionResult result = play(game, "collect unit " + std::to_string(worker) + " from " + std::to_string(trap));
+            std::cout << ui::check(!result.ok() && snapshot(game) == before, "ни ресурсов, ни урона") << "\n";
+        });
+    screen.addStep("distribute 50 to 1",
+        "Ресурсы переходят из свободных на склад казармы. Учёт один: свободные + склады = всего, сумма не меняется.",
+        [&]() {
+            play(game, "build barracks at 3,3");
+            int total = base.totalResources();
+            ActionResult result = play(game, "distribute 50 to 1");
+            std::cout << ui::check(result.ok() && base.findBuilding(1)->stock() == 50 && base.totalResources() == total,
+                                   "склад 50, всего " + std::to_string(total) + " — как до распределения") << "\n";
+            play(game, "stats resources");
+        });
+    screen.addStep("distribute больше, чем есть — отказ",
+        "Свободных ресурсов не хватает: ничего не переложено.",
+        [&]() {
+            std::string before = snapshot(game);
+            ActionResult result = play(game, "distribute 1000 to 1");
+            std::cout << ui::check(!result.ok() && snapshot(game) == before, "мир не изменился") << "\n";
+        });
+    screen.run();
+}
+
+// 14. Ошибки ввода и отказы без побочных изменений
+void scenRefusals() {
+    ScenarioScreen screen("ЛР3 · 14. Ошибки и отказы без побочных изменений");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    setWorldView(screen, game.world());
+    std::string before;
+
+    // проверить, что все строки отклонены и мир такой же, как до них
+    auto allRefused = [&](const std::vector<std::string>& inputs) {
+        bool refused = true;
+        for (const std::string& input : inputs) {
+            refused = !play(game, input).ok() && refused;
+        }
+        return refused && snapshot(game) == before;
+    };
+
+    screen.addStep("Подготовка: казарма в углу",
+        "База (0, 0), казарма (1, 0), юниты в (2, 0) и (1, 1): у казармы не остаётся свободных соседних клеток. "
+        "Ресурсов остаётся 40.",
+        [&]() {
+            play(game, "create unit swordsman at 2,0");
+            play(game, "build barracks at 1,0");
+            play(game, "create unit bowman at 1,1");
+            before = snapshot(game);
+            std::cout << ui::check(game.world().base().resources() == 40, "ресурсов 40") << "\n";
+        });
+    screen.addStep("Неизвестная команда и неверные аргументы",
+        "Неизвестное слово не узнаёт ни один обработчик — «неизвестная команда». Известное слово с плохими "
+        "аргументами — понятная ошибка формата от своего обработчика. Команда не создаётся.",
+        [&]() {
+            bool ok = allRefused({"fly to the moon", "move unit abc to 1,1", "create unit dragon at 3,3",
+                                  "build barracks at 3", "distribute 0 to 1", "stats weather"});
+            std::cout << ui::check(ok, "все отклонены, мир не изменился") << "\n";
+        });
+    screen.addStep("Нет такого ID, клетка вне карты",
+        "Разбор прошёл, но посредник не находит юнита или здание, или клетка за краем карты. "
+        "Проверка до изменения.",
+        [&]() {
+            std::string missing = std::to_string(kMissingId);
+            bool ok = allRefused({"move unit " + missing + " to 3,3", "attack unit " + missing + " target "
+                                      + std::to_string(unitIdAt(game, 2, 0)),
+                                  "produce swordsman in 7", "build forge at 50,50"});
+            std::cout << ui::check(ok, "все отклонены, мир не изменился") << "\n";
+        });
+    screen.addStep("Не хватает ресурсов",
+        "Конюшня стоит " + std::to_string(buildingInfo(BuildingType::Stable).cost) + ", юнит — "
+            + std::to_string(Base::unitCost()) + ", а свободно 40. Отказ не списывает ресурсы и не занимает лимит.",
+        [&]() {
+            bool ok = allRefused({"build stable at 5,5", "create unit tank at 4,4"});
+            std::cout << ui::check(ok, "ничего не построено и не создано") << "\n";
+        });
+    screen.addStep("Нет свободной позиции",
+        "Вокруг казармы занято — производить некуда. Строить на юните и ходить на здание тоже нельзя.",
+        [&]() {
+            bool ok = allRefused({"produce swordsman in 1", "build forge at 2,0",
+                                  "move unit " + std::to_string(unitIdAt(game, 2, 0)) + " to 1,0"});
+            std::cout << ui::check(ok, "все отклонены, мир не изменился") << "\n";
+        });
+    screen.run();
+}
+
 // ===================== Ввод =====================
 // читает строку целиком: так в потоке не остаётся лишних '\n', и Enter работает предсказуемо
 // false — ввод закончился (EOF)
@@ -650,7 +1024,19 @@ bool parseInts(const std::string& line, std::vector<int>& values, std::size_t co
     return values.size() == count && input.eof();
 }
 
+// строка без пробелов по краям — для служебных слов программы
+std::string trim(const std::string& text) {
+    std::size_t begin = text.find_first_not_of(" \t");
+    if (begin == std::string::npos) {
+        return "";
+    }
+    std::size_t end = text.find_last_not_of(" \t");
+    return text.substr(begin, end - begin + 1);
+}
+
 // ===================== Сценарии на весь экран =====================
+constexpr int kScenarioCount = 14;
+
 // каждый сценарий сам показывает свои шаги и ждёт Enter
 void runScenario(int number) {
     switch (number) {
@@ -663,24 +1049,55 @@ void runScenario(int number) {
         case 7: scenTerrain(); break;
         case 8: scenObjects(); break;
         case 9: scenDeath(); break;
+        case 10: scenCreateAndStats(); break;
+        case 11: scenMoveAttackHeal(); break;
+        case 12: scenBuildResearchProduce(); break;
+        case 13: scenCollectDistribute(); break;
+        case 14: scenRefusals(); break;
         default: break; // номер уже проверен в main
     }
 }
 
-// ===================== Главный экран =====================
-// мир песочницы; unique_ptr — чтобы пересоздать мир командой «новый мир»
-// (GameMediator нельзя копировать и перемещать: база держит ссылки на его поля)
-std::unique_ptr<GameMediator> makeSandboxWorld() {
-    auto world = std::make_unique<GameMediator>(kSandboxLayout, kBaseX, kBaseY, kSandboxMaxUnits);
-    world->placeObject(6, 1, std::make_unique<Altar>());
-    world->placeObject(13, 16, std::make_unique<Altar>());
-    world->placeObject(14, 0, std::make_unique<TreasureChest>());
-    world->placeObject(18, 18, std::make_unique<TreasureChest>());
-    world->placeObject(9, 6, std::make_unique<Trap>());
-    world->placeObject(7, 10, std::make_unique<Trap>());
-    world->placeObject(2, 4, std::make_unique<EnergySource>());
-    world->placeObject(17, 4, std::make_unique<EnergySource>());
-    return world;
+// правая колонка при выборе сценария: список вместо подсказки
+std::vector<std::string> scenarioLines() {
+    return {
+        ui::paint("ЛР1", "1"),
+        "  1  создание поля + фабрики",
+        "  2  глубокое копирование",
+        "  3  перемещение поля",
+        "  4  обход итератором",
+        "  5  удаление во время обхода",
+        ui::paint("ЛР2", "1"),
+        "  6  база: создание юнитов",
+        "  7  ландшафт и Proxy",
+        "  8  нейтральные объекты и Strategy",
+        "  9  гибель юнита и Observer",
+        ui::paint("ЛР3", "1"),
+        " 10  create и stats",
+        " 11  ход, атака, лечение по ID",
+        " 12  здания, исследование, производство",
+        " 13  сбор и распределение ресурсов",
+        " 14  ошибки и отказы",
+        "",
+        ui::paint(" номер + Enter — запустить", "90"),
+        ui::paint(" пустой Enter — назад", "90"),
+    };
+}
+
+// ===================== Главный экран: игра ЛР3 =====================
+// мир игры; unique_ptr — чтобы пересоздать мир командой new
+// (GameFacade нельзя копировать и перемещать: внутри посредник, а база держит ссылки на его поля)
+std::unique_ptr<GameFacade> makeGame() {
+    auto game = std::make_unique<GameFacade>(kSandboxLayout, kBaseX, kBaseY, kSandboxMaxUnits);
+    game->placeObject(6, 1, std::make_unique<Altar>());
+    game->placeObject(13, 16, std::make_unique<Altar>());
+    game->placeObject(14, 0, std::make_unique<TreasureChest>());
+    game->placeObject(18, 18, std::make_unique<TreasureChest>());
+    game->placeObject(9, 6, std::make_unique<Trap>());
+    game->placeObject(7, 10, std::make_unique<Trap>());
+    game->placeObject(2, 4, std::make_unique<EnergySource>());
+    game->placeObject(17, 4, std::make_unique<EnergySource>());
+    return game;
 }
 
 // журнал: последние kJournalSize строк вывода
@@ -693,199 +1110,98 @@ void addToJournal(std::deque<std::string>& journal, const std::vector<std::strin
     }
 }
 
-// выполнить действие и всё, что оно напечатает, отправить в журнал
-// std::function<void()> — «любое действие без параметров»; сюда передаём лямбды
-void runAction(const std::string& title, const std::function<void()>& action,
-               std::deque<std::string>& journal) {
+// выполнить ввод игрока и всё, что напечатали классы, отправить в журнал
+void runCommand(GameFacade& game, const std::string& input, std::deque<std::string>& journal) {
     std::vector<std::string> lines;
     {
         // пока capture жив, std::cout пишет в буфер; на выходе из блока поток вернётся на место
         OutputCapture capture;
         try {
-            action();
+            play(game, input);
         } catch (const std::exception& e) {
+            // сюда попадает только ошибка программы: ошибки игрока фасад возвращает как ActionResult
             std::cout << "Ошибка: " << e.what() << "\n";
         }
         lines = capture.lines();
     }
-    lines.insert(lines.begin(), "> " + title);
     addToJournal(journal, lines);
 }
 
-std::vector<std::string> menuLines(const GameMediator& world) {
-    std::vector<std::string> lines = {
-        ui::paint("МЕНЮ", "1"),
-        " 1  создать юнита",
-        " 2  ход",
-        " 3  атака",
-        " 4  список юнитов",
-        " 5  новый мир",
-        "",
-        ui::paint("СЦЕНАРИИ НА ВЕСЬ ЭКРАН", "1"),
-        " 6  сценарии ЛР1 (1–5)",
-        " 7  сценарии ЛР2 (6–9)",
-        "",
-        " 0  выход",
-        "",
-        ui::paint("БАЗА", "1"),
-        " юнитов " + std::to_string(world.base().unitCount()) + "/" + std::to_string(world.base().maxUnits())
-            + "   ресурсы " + std::to_string(world.base().resources()),
-        "",
-    };
-    for (const std::string& line : ui::legendLines()) {
-        lines.push_back(line);
+// правая колонка: база, здания и короткая подсказка; полный формат команд — help
+std::vector<std::string> sidePanel(const GameFacade& game) {
+    const Base& base = game.world().base();
+    int researched = 0;
+    for (const TechnologyInfo& info : allTechnologies()) {
+        researched += base.isResearched(info.technology) ? 1 : 0;
     }
+    std::vector<std::string> lines = {
+        ui::paint("БАЗА", "1"),
+        " юнитов " + std::to_string(base.unitCount()) + "/" + std::to_string(base.maxUnits())
+            + "   изучено " + std::to_string(researched) + "/" + std::to_string(allTechnologies().size()),
+        " ресурсы " + std::to_string(base.resources()) + " (всего " + std::to_string(base.totalResources()) + ")",
+    };
+    append(lines, ui::buildingLines(game.world()));
+    append(lines, {
+        "",
+        ui::paint("КОМАНДЫ", "1") + ui::paint("  help — форматы", "90"),
+        " create  move  attack  collect  heal",
+        " build  research  distribute  produce",
+        " stats [units|buildings|resources|",
+        "        research|objects|unit <id>]",
+        "",
+        ui::paint("ПРОГРАММА", "1"),
+        " scenarios  new  quit",
+        "",
+    });
+    append(lines, ui::legendLines());
     return lines;
 }
 
-// правая колонка при выборе 6 / 7: список сценариев вместо меню
-std::vector<std::string> scenarioLines(bool firstLab) {
-    if (firstLab) {
-        return {
-            ui::paint("СЦЕНАРИИ ЛР1", "1"),
-            " 1  создание поля + фабрики",
-            " 2  глубокое копирование",
-            " 3  перемещение поля",
-            " 4  обход итератором",
-            " 5  удаление во время обхода",
-            "",
-            ui::paint(" номер + Enter — запустить", "90"),
-            ui::paint(" пустой Enter — назад", "90"),
-        };
-    }
-    return {
-        ui::paint("СЦЕНАРИИ ЛР2", "1"),
-        " 6  база: создание юнитов",
-        " 7  ландшафт и Proxy",
-        " 8  нейтральные объекты и Strategy",
-        " 9  гибель юнита и Observer",
-        "",
-        ui::paint(" номер + Enter — запустить", "90"),
-        ui::paint(" пустой Enter — назад", "90"),
-    };
-}
-
-// вид юнита 1–6 -> фабрика и лёгкий/тяжёлый
-// 1–2 пехота, 3–4 лучники, 5–6 конница; нечётный — лёгкий, чётный — тяжёлый
-const UnitFactory& factoryFor(int kind, const UnitFactory& infantry,
-                              const UnitFactory& archers, const UnitFactory& cavalry) {
-    if (kind <= 2) {
-        return infantry;
-    }
-    if (kind <= 4) {
-        return archers;
-    }
-    return cavalry;
-}
-
 // ===================== main =====================
+// главный цикл: прочитать строку -> GameFacade::processInput -> показать итог в журнале
 int main() {
-    InfantryFactory infantry;
-    ArcherFactory archers;
-    CavalryFactory cavalry;
-
-    std::unique_ptr<GameMediator> world = makeSandboxWorld();
-    std::deque<std::string> journal = {"Песочница: создавайте юнитов и ходите ими. Сценарии — пункты 6 и 7."};
+    std::unique_ptr<GameFacade> game = makeGame();
+    std::deque<std::string> journal = {
+        "ЛР3: введите команду, например «create unit swordsman at 3,2», или help.",
+        "scenarios — сценарии ЛР1–ЛР3, new — новый мир, quit — выход.",
+    };
 
     while (true) {
-        ui::drawScreen(ui::mapLines(*world), menuLines(*world),
+        ui::drawScreen(ui::mapLines(game->world()), sidePanel(*game),
                        std::vector<std::string>(journal.begin(), journal.end()));
 
         std::string line;
-        if (!readLine("\nКоманда: ", line)) {
+        if (!readLine("\n> ", line)) {
             return 0;
         }
-        std::vector<int> values;
-        if (!parseInts(line, values, 1)) {
-            addToJournal(journal, {"Нужно ввести номер команды"});
+        // служебные слова программы — не игровые команды, в цепочку их не отдаём
+        std::string word = trim(line);
+        if (word == "quit" || word == "exit") {
+            return 0;
+        }
+        if (word == "new") {
+            game = makeGame(); // старый мир удалится сам: unique_ptr
+            journal.clear();
+            addToJournal(journal, {"> new", "  новый мир"});
             continue;
         }
-
-        switch (values[0]) {
-            case 0: {
+        if (word == "scenarios") {
+            ui::drawScreen(ui::mapLines(game->world()), scenarioLines(),
+                           std::vector<std::string>(journal.begin(), journal.end()));
+            if (!readLine("\nНомер сценария (1–" + std::to_string(kScenarioCount) + "), пустой Enter — назад: ", line)) {
                 return 0;
             }
-            case 1: {
-                if (!readLine("Вид (1 Swordsman, 2 Tank, 3 Bowman, 4 Crossbowman, 5 Lightcavalry, 6 Heavycavalry) и x y: ", line)) {
-                    return 0;
-                }
-                if (!parseInts(line, values, 3) || values[0] < 1 || values[0] > 6) {
-                    addToJournal(journal, {"Неверный ввод: нужно «вид x y», вид от 1 до 6"});
-                    break;
-                }
-                const UnitFactory& factory = factoryFor(values[0], infantry, archers, cavalry);
-                UnitKind kind = (values[0] % 2 == 1) ? UnitKind::Light : UnitKind::Heavy;
-                int x = values[1];
-                int y = values[2];
-                // [&] — лямбда видит переменные вокруг по ссылке
-                runAction("создать юнита в (" + std::to_string(x) + ", " + std::to_string(y) + ")",
-                          [&]() { world->spawnUnit(factory, kind, x, y); }, journal);
-                break;
+            std::vector<int> values;
+            if (line.empty()) {
+                continue;
             }
-            case 2: {
-                if (!readLine("Откуда x y и куда x y: ", line)) {
-                    return 0;
-                }
-                if (!parseInts(line, values, 4)) {
-                    addToJournal(journal, {"Неверный ввод: нужно «x y x y»"});
-                    break;
-                }
-                runAction("ход (" + std::to_string(values[0]) + ", " + std::to_string(values[1]) + ") -> ("
-                              + std::to_string(values[2]) + ", " + std::to_string(values[3]) + ")",
-                          [&]() { world->moveUnit(values[0], values[1], values[2], values[3]); }, journal);
-                break;
+            if (!parseInts(line, values, 1) || values[0] < 1 || values[0] > kScenarioCount) {
+                addToJournal(journal, {"Нет такого сценария: " + line});
+                continue;
             }
-            case 3: {
-                if (!readLine("Кто x y и кого x y: ", line)) {
-                    return 0;
-                }
-                if (!parseInts(line, values, 4)) {
-                    addToJournal(journal, {"Неверный ввод: нужно «x y x y»"});
-                    break;
-                }
-                runAction("атака (" + std::to_string(values[0]) + ", " + std::to_string(values[1]) + ") -> ("
-                              + std::to_string(values[2]) + ", " + std::to_string(values[3]) + ")",
-                          [&]() { world->attack(values[0], values[1], values[2], values[3]); }, journal);
-                break;
-            }
-            case 4: {
-                std::vector<std::string> lines = ui::unitLines(*world);
-                lines.insert(lines.begin(), "> список юнитов");
-                addToJournal(journal, lines);
-                break;
-            }
-            case 5: {
-                world = makeSandboxWorld(); // старый мир удалится сам: unique_ptr
-                journal.clear();
-                addToJournal(journal, {"> новый мир"});
-                break;
-            }
-            case 6:
-            case 7: {
-                bool firstLab = values[0] == 6;
-                int low = firstLab ? 1 : 6;
-                int high = firstLab ? 5 : 9;
-                // та же карта и журнал, но справа — список сценариев
-                ui::drawScreen(ui::mapLines(*world), scenarioLines(firstLab),
-                               std::vector<std::string>(journal.begin(), journal.end()));
-                if (!readLine("\nНомер сценария (" + std::to_string(low) + "–" + std::to_string(high)
-                                  + "), пустой Enter — назад: ", line)) {
-                    return 0;
-                }
-                if (line.empty()) {
-                    break;
-                }
-                if (!parseInts(line, values, 1) || values[0] < low || values[0] > high) {
-                    addToJournal(journal, {"Нет такого сценария: " + line});
-                    break;
-                }
-                runScenario(values[0]);
-                break;
-            }
-            default: {
-                addToJournal(journal, {"Нет команды " + line});
-                break;
-            }
+            runScenario(values[0]);
+            continue;
         }
+        runCommand(*game, line, journal);
     }
 }

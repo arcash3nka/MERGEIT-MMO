@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+class ActionResult;
 class GameMediator;
 class GameField;
 class Unit;
@@ -48,6 +49,10 @@ namespace ui {
     std::vector<std::string> shortLegendLines(); // короткая — под картой в сценариях
     std::string baseLine(const GameMediator& world); // состояние базы одной строкой
     std::vector<std::string> unitLines(const GameMediator& world); // юниты с клеткой ландшафта
+    // ЛР3
+    std::vector<std::string> buildingLines(const GameMediator& world); // здания базы; пусто — зданий нет
+    // итог команды: первая строка с ✓ / ✗, остальные строки сообщения — с отступом
+    std::vector<std::string> resultLines(const ActionResult& result);
     std::string colorLogLine(const std::string& line); // подсветка строк журнала
 
     // главный экран: слева left, справа right, снизу журнал

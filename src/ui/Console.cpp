@@ -2,6 +2,7 @@
 #include <algorithm> // std::max
 #include <iostream>
 #include "game/GameMediator.h"
+#include "game/ActionResult.h"
 
 namespace {
     // ===== цвета ANSI =====
@@ -15,6 +16,7 @@ namespace {
     const std::string kSwampBg = "44";    // синий фон
     const std::string kObjectBg = "100";  // серый фон — у всех объектов
     const std::string kBase = "1;97;45";  // белый на фиолетовом
+    const std::string kBuilding = "1;30;43"; // чёрный на жёлтом — здания базы (ЛР3)
 
     std::string categoryColor(const Unit& unit) {
         switch (unit.category()) {
@@ -65,6 +67,11 @@ namespace {
         if (x == base.x() && y == base.y()) {
             return cell('#', kBase);
         }
+        for (const Building& building : base.buildings()) {
+            if (building.x() == x && building.y() == y) {
+                return cell(building.info().symbol, kBuilding);
+            }
+        }
         if (unit) {
             return cell(unit->getType()[0], withBackground(background, categoryColor(*unit)));
         }
@@ -107,12 +114,15 @@ namespace {
                          + ui::padRight(unit.getType(), 13) + ui::padRight(place, 17)
                          + "hp " + ui::padRight(std::to_string(unit.health()) + "/" + std::to_string(unit.maxHealth()), 9)
                          + "броня " + std::to_string(unit.armor());
-        if (unit.armorBonus() > 0) {
-            line += " (+" + std::to_string(unit.armorBonus()) + ")";
+                // в скобках — всё, что сверху базового значения: алтарь + исследования
+        int armorBonus = unit.armorBonus() + unit.upgradeArmor();
+        if (armorBonus > 0) {
+            line += " (+" + std::to_string(armorBonus) + ")";
         }
         line += "  атака " + std::to_string(unit.attackPower());
-        if (unit.attackBonus() > 0) {
-            line += " (+" + std::to_string(unit.attackBonus()) + ")";
+        int attackBonus = unit.attackBonus() + unit.upgradeAttack();
+        if (attackBonus > 0) {
+            line += " (+" + std::to_string(attackBonus) + ")";
         }
         line += "  скорость " + std::to_string(unit.speed());
         if (!unit.isAlive()) {
@@ -269,6 +279,8 @@ std::vector<std::string> legendLines() {
         cell('.', kGray) + " равнина  " + cell('^', kForestBg + ";30") + " лес  " + cell('~', kSwampBg + ";96") + " болото",
         cell('$', kObjectBg + ";" + objectColor('$')) + " сундук  " + cell('x', kObjectBg + ";" + objectColor('x')) + " ловушка",
         cell('A', kObjectBg + ";" + objectColor('A')) + " алтарь  " + cell('+', kObjectBg + ";" + objectColor('+')) + " источник",
+        cell('k', kBuilding) + " казарма  " + cell('r', kBuilding) + " стрельбище",
+        cell('s', kBuilding) + " конюшня  " + cell('f', kBuilding) + " кузница",
     };
 }
 
@@ -278,6 +290,7 @@ std::vector<std::string> shortLegendLines() {
         cell('#', kBase) + "база " + cell('^', kForestBg + ";30") + "лес " + cell('~', kSwampBg + ";96") + "болото",
         cell('A', kObjectBg + ";" + objectColor('A')) + "алтарь " + cell('$', kObjectBg + ";" + objectColor('$')) + "сундук",
         cell('x', kObjectBg + ";" + objectColor('x')) + "ловушка " + cell('+', kObjectBg + ";" + objectColor('+')) + "источник",
+        cell('k', kBuilding) + "казарма " + cell('f', kBuilding) + "кузница",
     };
 }
 
@@ -286,6 +299,9 @@ std::string baseLine(const GameMediator& world) {
     return paint("База", "1") + " " + point(base.x(), base.y()) + "   юнитов "
          + std::to_string(base.unitCount()) + "/" + std::to_string(base.maxUnits())
          + "   ресурсы " + std::to_string(base.resources())
+         + (base.totalResources() > base.resources()
+                ? " (+" + std::to_string(base.totalResources() - base.resources()) + " на складах)"
+                : "")
          + "   hp " + std::to_string(base.health()) + "/" + std::to_string(base.maxHealth())
          + "   защита " + std::to_string(base.defenseLevel());
 }
@@ -298,6 +314,28 @@ std::vector<std::string> unitLines(const GameMediator& world) {
     }
     if (lines.empty()) {
         lines.push_back("  юнитов нет");
+    }
+    return lines;
+}
+
+std::vector<std::string> buildingLines(const GameMediator& world) {
+    std::vector<std::string> lines;
+    for (const Building& building : world.base().buildings()) {
+        lines.push_back("  " + paint(std::string(1, building.info().symbol), kBuilding) + " #"
+                        + std::to_string(building.id()) + " " + padRight(building.info().name, 11)
+                        + padRight(point(building.x(), building.y()), 9) + "склад " + std::to_string(building.stock()));
+    }
+    return lines;
+}
+
+std::vector<std::string> resultLines(const ActionResult& result) {
+    std::vector<std::string> lines;
+    std::istringstream text(result.message());
+    std::string line;
+    bool first = true;
+    while (std::getline(text, line)) {
+        lines.push_back(first ? check(result.ok(), line) : "    " + line);
+        first = false;
     }
     return lines;
 }
