@@ -18,7 +18,7 @@ public:
     }
 
     static ActionResult failure(std::string message) {
-        return ActionResult(true, std::move(message));
+        return ActionResult(false, std::move(message));
     }
 
     bool ok() const {

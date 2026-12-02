@@ -73,7 +73,7 @@ public:
     ActionResult research(Technology technology);
     ActionResult distributeResources(int buildingId, int amount);
     // юнит появляется рядом со зданием, иначе первая свободная
-    ActionResult produceUnit(UnitType, int buildingId, std::optional<Cell> at);
+    ActionResult produceUnit(UnitType type, int buildingId, std::optional<Cell> at);
 
     const GameField& field() const;
     const TerrainMap& map() const;
