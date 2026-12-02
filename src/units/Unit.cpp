@@ -12,6 +12,8 @@ Unit::Unit(int unitHealth, int unitArmor, int unitAttack, int unitSpeed, int uni
       speed_(unitSpeed),
       attackBonus_(0),
       armorBonus_(0),
+      upgradeAttack_(0),
+      upgradeArmor_(0),
       x_(unitX),
       y_(unitY),
       observers_() {
@@ -34,6 +36,8 @@ Unit::Unit(const Unit& other)
       speed_(other.speed_),
       attackBonus_(other.attackBonus_),
       armorBonus_(other.armorBonus_),
+      upgradeAttack_(other.upgradeAttack_),
+      upgradeArmor_(other.upgradeArmor_),
       x_(other.x_),
       y_(other.y_),
       observers_() {}
@@ -110,6 +114,15 @@ void Unit::setArmorBonus(int bonus) {
     armorBonus_ = bonus;
 }
 
+void Unit::setUpgradeBonus(int attack, int armor) {
+    if (attack < 0 || armor < 0) {
+        throw std::invalid_argument("Unit::setUpgradeBonus: bonus < 0");
+    }
+
+    upgradeAttack_ = attack;
+    upgradeArmor_ = armor;
+}
+
 bool Unit::isAlive() const {
     return !health_.isZero();
 }
@@ -127,11 +140,11 @@ int Unit::maxHealth() const {
 }
 
 int Unit::armor() const {
-    return armor_.armor() + armorBonus_;
+    return armor_.armor() + armorBonus_ + upgradeArmor_;
 }
 
 int Unit::attackPower() const {
-    return attack_.attack() + attackBonus_;
+    return attack_.attack() + attackBonus_ + upgradeAttack_;
 }
 
 int Unit::armorBonus() const {
@@ -140,6 +153,14 @@ int Unit::armorBonus() const {
 
 int Unit::attackBonus() const {
     return attackBonus_;
+}
+
+int Unit::upgradeAttack() const {
+    return upgradeAttack_;
+}
+
+int Unit::upgradeArmor() const {
+    return upgradeArmor_;
 }
 
 int Unit::speed() const {

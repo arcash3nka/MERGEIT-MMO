@@ -35,6 +35,11 @@ private:
     int attackBonus_;
     int armorBonus_;
 
+    // бонусы от исследований базы
+    // работают как бонусы
+    int upgradeAttack_;
+    int upgradeArmor_;
+
     // позиция юнита на карте
     int x_;
     int y_;
@@ -81,16 +86,20 @@ public:
     void setAttackBonus(int bonus);
     void setArmorBonus(int bonus);
 
+    void setUpgradeBonus(int attack, int armor);
+
     // проверка здоровья юнита
     bool isAlive() const;
 
     int id() const;
     int health() const; // получить текущее количество hp
     int maxHealth() const; // получить максимальное количество hp
-    int armor() const; // итоговая броня: база + бафф
-    int attackPower() const; // итоговая атака: база + бафф
+    int armor() const; // итоговая броня: база + бафф алтаря + исследование
+    int attackPower() const; // итоговая атака: база + бафф алтаря + исследование
     int armorBonus() const;
     int attackBonus() const;
+    int upgradeAttack() const;
+    int upgradeArmor() const;
     int speed() const; // базовая скорость
     int x() const; // получить x координату
     int y() const; // получить y координату
