@@ -1,28 +1,31 @@
-#include "commands/BaseCommands.h"
-#include "game/GameFacade.h"
+#pragma once
+#include "commands/Command.h"
+#include "game/StatsSection.h"
 
-BuildBuildingCommand::BuildBuildingCommand(BuildingType type, Cell cell) : type_(type), cell_(cell) {}
+// команды-запросы: только читают состояние, ничего не меняют
 
-ActionResult BuildBuildingCommand::execute(GameFacade& game) const {
-    return game.buildBuilding(type_, cell_);
-}
+// stats [units | buildings | resources | research | objects]
+class StatsCommand : public Command {
+private:
+    StatsSection section_;
 
-ResearchCommand::ResearchCommand(Technology technology) : technology_(technology) {}
+public:
+    explicit StatsCommand(StatsSection section);
+    ActionResult execute(GameFacade& game) const override;
+};
 
-ActionResult ResearchCommand::execute(GameFacade& game) const {
-    return game.research(technology_);
-}
+// stats unit <id>
+class UnitStatsCommand : public Command {
+private:
+    int unitId_;
 
-DistributeResourcesCommand::DistributeResourcesCommand(int amount, int buildingId)
-    : amount_(amount), buildingId_(buildingId) {}
+public:
+    explicit UnitStatsCommand(int unitId);
+    ActionResult execute(GameFacade& game) const override;
+};
 
-ActionResult DistributeResourcesCommand::execute(GameFacade& game) const {
-    return game.distributeResources(buildingId_, amount_);
-}
-
-ProduceUnitCommand::ProduceUnitCommand(UnitType type, int buildingId, std::optional<Cell> at)
-    : type_(type), buildingId_(buildingId), at_(at) {}
-
-ActionResult ProduceUnitCommand::execute(GameFacade& game) const {
-    return game.produceUnit(type_, buildingId_, at_);
-}
+// help
+class HelpCommand : public Command {
+public:
+    ActionResult execute(GameFacade& game) const override;
+};

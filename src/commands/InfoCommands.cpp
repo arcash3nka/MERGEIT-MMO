@@ -1,31 +1,18 @@
-#pragma once
-#include "commands/Command.h"
-#include "game/StatsSection.h"
+#include "commands/InfoCommands.h"
+#include "game/GameFacade.h"
 
-// команды-запросы: только читают состояние, ничего не меняют
+StatsCommand::StatsCommand(StatsSection section) : section_(section) {}
 
-// stats [units | buildings | resources | research | objects]
-class StatsCommand : public Command {
-private:
-    StatsSection section_;
+ActionResult StatsCommand::execute(GameFacade& game) const {
+    return game.getStats(section_);
+}
 
-public:
-    explicit StatsCommand(StatsSection section);
-    ActionResult execute(GameFacade& game) const override;
-};
+UnitStatsCommand::UnitStatsCommand(int unitId) : unitId_(unitId) {}
 
-// stats unit <id>
-class UnitStatsCommand : public Command {
-private:
-    int unitId_;
+ActionResult UnitStatsCommand::execute(GameFacade& game) const {
+    return game.getUnitStats(unitId_);
+}
 
-public:
-    explicit UnitStatsCommand(int unitId);
-    ActionResult execute(GameFacade& game) const override;
-};
-
-// help
-class HelpCommand : public Command {
-public:
-    ActionResult execute(GameFacade& game) const override;
-};
+ActionResult HelpCommand::execute(GameFacade& game) const {
+    return game.help();
+}
