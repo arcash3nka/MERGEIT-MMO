@@ -1,6 +1,10 @@
 #pragma once
 #include <set>
+#include <vector>
+#include <optional>
 #include "attributes/Health.h"
+#include "base/Building.h"
+#include "base/Technology.h"
 #include "factories/UnitFactory.h"
 #include "observer/IObserver.h"
 
@@ -9,6 +13,7 @@ class TerrainMap;
 
 // база игрока
 // создаёт юнитов через фабрики, ведёт их учёт, хранит ресурсы
+// владеет зданиями и знает изученные технологии
 // IObserver: подписан на своих юнитов и узнаёт об их гибели
 class Base : public IObserver {
 private:
@@ -16,6 +21,8 @@ private:
     int y_;
     Health health_;
     int defenseLevel_;
+    // свободные ресурсы базы
+    // вместе со складом зданий будет единый учет ресурсов
     int resources_;
     int maxUnits_;
 
@@ -24,9 +31,27 @@ private:
     // и не копии - это был бы второй мир, а не наблюдение
     std::set<int> unitIds_; // хранение уникальных id в отсортированном массиве
 
+    // здания базы
+    // база владеет этими зданиями
+    // хранятся они по значению
+    std::vector<Building> buildings_;
+    int nextBuildingId_; // ID каждого здания базы
+    std::set<Technology> researched_; // изученные технологии
+
     // поле и карта принадлежат GameController; база с ними работает, но не владеет
     GameField& field_;
     const TerrainMap& map_;
+
+    // общий путь создания юнита для createUnit и produceUnit
+    // проверки, фабрики, поле и тд
+    // ресурсы не списывает
+    bool placeUnit(const UnitFactory& factory, UnitKind kind, int x, int y);
+
+    // выдать бонусы за исследования
+    void applyUpgrades();
+
+    // для изменения склада
+    Building* findBuilding(int buildingId);
 
 public:
     Base(GameField& field, const TerrainMap& map, int x, int y, int maxUnits);
@@ -41,6 +66,7 @@ public:
 
     // все проверки — до изменения состояния
     // false — отказ: ни база, ни поле не изменились, частично созданного юнита нет
+    // платит из свободных ресурсов самой базы
     bool createUnit(const UnitFactory& factory, UnitKind kind, int x, int y);
 
     // убрать юнита с поля + снять с учета
@@ -53,11 +79,26 @@ public:
 
     void addResources(int amount);
 
+    // для зданий
+    std::optional<int> build(BuildingType type, int x, int y); // построить здание на свободной клетке
+    bool distribute(int buildingId, int amount); // переложить ресурсы из склада базы в склад здания
+    bool research(Technology technology); // изучить технологию
+    bool produceUnit(int buildingId, const UnitFactory& factory, UnitKind kind, int x, int y); // создать юнита в здании
+    bool occupies(int x, int y) const; // проверка занята ли клетка базой
+
+    // геттеры
+    const Building* findBuilding(int buildingId) const; // nullptr - нет такого здания
+    const std::vector<Building>& buildings() const;
+    bool isResearched(Technology technology) const;
+    int upgradeAttack() const;
+    int upgradeArmor() const;
+
     int x() const;
     int y() const;
     int unitCount() const;
     int maxUnits() const;
-    int resources() const;
+    int resources() const; // свободные ресурсы
+    int totalResources() const; // ресурсы свободные + на складах зданий
     int health() const;
     int maxHealth() const;
     int defenseLevel() const;

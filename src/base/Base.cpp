@@ -21,6 +21,9 @@ Base::Base(GameField& field, const TerrainMap& map, int x, int y, int maxUnits)
       resources_(kStartResources),
       maxUnits_(maxUnits),
       unitIds_(),
+      buildings_(),
+      nextBuildingId_(1),
+      researched_(),
       field_(field),
       map_(map) {
     if (x < 0 || y < 0 || x >= field.width() || y >= field.height()) {
@@ -40,18 +43,14 @@ Base::~Base() {
     }
 }
 
-bool Base::createUnit(const UnitFactory& factory, UnitKind kind, int x, int y) {
+bool Base::placeUnit(const UnitFactory& factory, UnitKind kind, int x, int y) {
     // 1. проверки самой базы — ещё ничего не создано
     if (unitCount() >= maxUnits_) {
         std::cout << "  [База] отказ: достигнут лимит " << maxUnits_ << " юнитов\n";
         return false;
     }
-    if (resources_ < kUnitCost) {
-        std::cout << "  [База] отказ: не хватает ресурсов (" << resources_ << " из " << kUnitCost << ")\n";
-        return false;
-    }
-    if (x == x_ && y == y_) {
-        std::cout << "  [База] отказ: клетка занята самой базой\n";
+    if (occupies(x, y)) {
+        std::cout << "  [База] отказ: клетка занята базой или зданием\n";
         return false;
     }
     // вне карты — исключение, как и в GameField: это ошибка вызывающего кода
@@ -81,8 +80,21 @@ bool Base::createUnit(const UnitFactory& factory, UnitKind kind, int x, int y) {
     // 5. только теперь, когда поле владеет юнитом, меняем состояние базы
     raw->subscribe(this);
     unitIds_.insert(raw->id());
-    resources_ -= kUnitCost;
+    raw->setUpgradeBonus(upgradeAttack(), upgradeArmor()); // новый юнит сразу с изученными технологиями
     raw->notify(UnitEvent(UnitEventType::Created, raw->id()));
+    return true;
+}
+
+bool Base::createUnit(const UnitFactory& factory, UnitKind kind, int x, int y) {
+    // деньги проверяем ДО размещения, списываем ПОСЛЕ: при любом отказе ресурсы целы
+    if (resources_ < kUnitCost) {
+        std::cout << "  [База] отказ: не хватает ресурсов (" << resources_ << " из " << kUnitCost << ")\n";
+        return false;
+    }
+    if (!placeUnit(factory, kind, x, y)) {
+        return false;
+    }
+    resources_ -= kUnitCost;
     return true;
 }
 
@@ -143,6 +155,185 @@ void Base::addResources(int amount) {
     resources_ += amount;
 }
 
+std::optional<int> Base::build(BuildingType type, int x, int y) {
+    const BuildingInfo& info = buildingInfo(type);
+
+    map_.terrainAt(x, y);
+    if (occupies(x, y)) {
+        std::cout << "  [База] отказ: клетка занята базой или зданием\n";
+        return std::nullopt;
+    }
+    if (field_.getUnit(x, y)) {
+        std::cout << "  [База] отказ: на клетке стоит юнит\n";
+        return std::nullopt;
+    }
+    if (map_.getNeutralObjectAt(x, y)) {
+        std::cout << "  [База] отказ: на клетке нейтральный объект\n";
+        return std::nullopt;
+    }
+    // 2. деньги
+    if (resources_ < info.cost) {
+        std::cout << "  [База] отказ: на «" << info.name << "» нужно " << info.cost
+                  << " ресурсов, есть " << resources_ << "\n";
+        return std::nullopt;
+    }
+
+    int id = nextBuildingId_++;
+    buildings_.emplace_back(id, type, x, y);
+    resources_ -= info.cost;
+    std::cout << "  [База] построено: " << info.name << " #" << id << " (-" << info.cost
+              << ", осталось " << resources_ << ")\n";
+
+    return id;
+}
+
+bool Base::distribute(int buildingId, int amount) {
+    if (amount <= 0) {
+        std::cout << "  [База] отказ: количество должно быть больше 0\n";
+        return false;
+    }
+    Building* building = findBuilding(buildingId);
+    if (!building) {
+        std::cout << "  [База] отказ: нет здания #" << buildingId << "\n";
+        return false;
+    }
+    if (resources_ < amount) {
+        std::cout << "  [База] отказ: свободных ресурсов " << resources_ << ", а нужно " << amount << "\n";
+        return false;
+    }
+
+    // ресурсы переходят из одного места учёта в другое: сумма не меняется
+    resources_ -= amount;
+    building->deposit(amount);
+    std::cout << "  [База] " << building->info().name << " #" << buildingId << ": склад +" << amount
+              << " (на складе " << building->stock() << ", свободно " << resources_ << ")\n";
+    return true;
+}
+
+bool Base::research(Technology technology) {
+    const TechnologyInfo& info = technologyInfo(technology);
+
+    if (isResearched(technology)) {
+        std::cout << "  [База] отказ: «" << info.name << "» уже изучено\n";
+    }
+
+    Building* forge = nullptr;
+    bool hasForge = false;
+    for (Building& building : buildings_) {
+        if (!building.canResearch()) {
+            continue;
+        }
+        hasForge = true;
+        if (building.stock() >= info.cost) {
+            forge = &building;
+            break;
+        }
+    }
+    if (!hasForge) {
+        std::cout << "  [База] отказ: для исследований нужна кузница\n";
+        return false;
+    }
+    if (!forge) {
+        std::cout << "  [База] отказ: на складе кузницы нет " << info.cost
+                  << " ресурсов — выделите их командой distribute\n";
+        return false;
+    }
+
+    forge->withdraw(info.cost);
+    researched_.insert(technology);
+    applyUpgrades(); // бонус получают и уже живые юниты
+    std::cout << "  [База] изучено: " << info.name << " (атака +" << info.attackBonus
+              << ", броня +" << info.armorBonus << ")\n";
+    return true;
+}
+
+bool Base::produceUnit(int buildingId, const UnitFactory& factory, UnitKind kind, int x, int y) {
+    Building* building = findBuilding(buildingId);
+    if (!building) {
+        std::cout << "  [База] отказ: нет здания #" << buildingId << "\n";
+        return false;
+    }
+    if (building->stock() < kUnitCost) {
+        std::cout << "  [База] отказ: на складе «" << building->info().name << "» #" << buildingId
+                  << " " << building->stock() << " из " << kUnitCost << " — выделите ресурсы командой distribute\n";
+        return false;
+    }
+    if (!placeUnit(factory, kind, x, y)) {
+        return false;
+    }
+
+    building->withdraw(kUnitCost);
+    return true;
+}
+
+void Base::applyUpgrades() {
+    for (int id : unitIds_) {
+        Unit* unit = field_.findById(id);
+        if (unit) {
+            unit->setUpgradeBonus(upgradeAttack(), upgradeArmor());
+        }
+    }
+}
+
+bool Base::occupies(int x, int y) const {
+    if (x == x_ && y == y_) {
+        return true;
+    }
+
+    for (const Building& building : buildings_) {
+        if (building.x() == x && building.y() == y) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+Building* Base::findBuilding(int buildingId) {
+    for (Building& building : buildings_) {
+        if (building.id() == buildingId) {
+            return &building;
+        }
+    }
+
+    return nullptr;
+}
+
+const Building* Base::findBuilding(int buildingId) const {
+    for (const Building& building : buildings_) {
+        if (building.id() == buildingId) {
+            return &building;
+        }
+    }
+    return nullptr;
+}
+
+const std::vector<Building>& Base::buildings() const {
+    return buildings_;
+}
+
+bool Base::isResearched(Technology technology) const {
+    return researched_.count(technology) == 1;
+}
+
+int Base::upgradeAttack() const {
+    int sum = 0;
+    for (Technology technology : researched_) {
+        sum += technologyInfo(technology).attackBonus;
+    }
+
+    return sum;
+}
+
+int Base::upgradeArmor() const {
+    int sum = 0;
+    for (Technology technology : researched_) {
+        sum += technologyInfo(technology).armorBonus;
+    }
+
+    return sum;
+}
+
 int Base::x() const {
     return x_;
 }
@@ -161,6 +352,15 @@ int Base::maxUnits() const {
 
 int Base::resources() const {
     return resources_;
+}
+
+int Base::totalResources() const {
+    int total = resources_;
+    for (const Building& building : buildings_) {
+        total += building.stock();
+    }
+
+    return total;
 }
 
 int Base::health() const {

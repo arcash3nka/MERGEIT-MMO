@@ -15,7 +15,7 @@ struct TechnologyInfo {
     std::string id; // как пишется в команды: attack_upgrade
     std::string name; // для вывода
     int cost; // цена в ресурсах базы
-    int attckBonus;
+    int attackBonus;
     int armorBonus;
 };
 
