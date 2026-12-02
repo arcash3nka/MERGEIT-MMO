@@ -10,6 +10,12 @@ class Base;
 // что именно он делает с юнитом — решает стратегия в поле strategy_
 // (паттерн «Стратегия»: роль Context)
 class NeutralObject {
+private:
+    // счетчики ID для нейтральных объектов
+    // необходимы для реализации команды collect
+    static int nextId_;
+    int id_;
+
 protected:
     // объект владеет своей стратегией: удаляется объект — удаляется и стратегия
     std::unique_ptr<IInteractionStrategy> strategy_;
@@ -28,6 +34,9 @@ public:
     virtual std::string name() const = 0;
     virtual char symbol() const = 0;
     virtual bool isActive() const = 0; // можно ли ещё взаимодействовать
+    virtual bool givesResources() const; // можно ли собрать с объекты ресурсы
+
+    int id() const;
 
     // что делает текущая стратегия — для вывода
     std::string effect() const;
