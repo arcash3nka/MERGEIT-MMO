@@ -29,23 +29,14 @@ std::optional<BuildingType> buildingTypeFromId(const std::string& id) {
     return std::nullopt;
 }
 
-std::optional<BuildingType> buildingTypeFromId(const std::string& id) {
-    for (const BuildingInfo& info : allBuildingTypes()) {
-        if (info.id == id) {
-            return info.type;
-        }
-    }
-    return std::nullopt;
-}
-
 Building::Building(int id, BuildingType type, int x, int y)
-    :id_(id), type_(type), x_(x), y_(y), stock_(0) {
-        if (id <= 0) {
-            throw std::invalid_argument("Building::Building: id <= 0");
-        }
-        if (x < 0 || y < 0) {
-            throw std::invalid_argument("Building::Building: x, y < 0");
-        }
+    : id_(id), type_(type), x_(x), y_(y), stock_(0) {
+    if (id <= 0) {
+        throw std::invalid_argument("Building::Building: id <= 0");
+    }
+    if (x < 0 || y < 0) {
+        throw std::invalid_argument("Building::Building: x, y < 0");
+    }
 }
 
 void Building::deposit(int amount) {
@@ -57,7 +48,7 @@ void Building::deposit(int amount) {
 }
 
 void Building::withdraw(int amount) {
-    if (amount <= 0 || amount >= stock_) {
+    if (amount <= 0 || amount > stock_) {
         throw std::logic_error("Building::withdraw: amount out of range");
     }
 

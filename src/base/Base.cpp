@@ -192,7 +192,7 @@ bool Base::distribute(int buildingId, int amount) {
         std::cout << "  [База] отказ: количество должно быть больше 0\n";
         return false;
     }
-    Building* building = findBuilding(buildingId);
+    Building* building = editableBuilding(buildingId);
     if (!building) {
         std::cout << "  [База] отказ: нет здания #" << buildingId << "\n";
         return false;
@@ -215,6 +215,7 @@ bool Base::research(Technology technology) {
 
     if (isResearched(technology)) {
         std::cout << "  [База] отказ: «" << info.name << "» уже изучено\n";
+        return false;
     }
 
     Building* forge = nullptr;
@@ -248,7 +249,7 @@ bool Base::research(Technology technology) {
 }
 
 bool Base::produceUnit(int buildingId, const UnitFactory& factory, UnitKind kind, int x, int y) {
-    Building* building = findBuilding(buildingId);
+    Building* building = editableBuilding(buildingId);
     if (!building) {
         std::cout << "  [База] отказ: нет здания #" << buildingId << "\n";
         return false;
@@ -289,7 +290,7 @@ bool Base::occupies(int x, int y) const {
     return false;
 }
 
-Building* Base::findBuilding(int buildingId) {
+Building* Base::editableBuilding(int buildingId) {
     for (Building& building : buildings_) {
         if (building.id() == buildingId) {
             return &building;

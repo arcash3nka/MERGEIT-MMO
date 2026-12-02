@@ -1,7 +1,7 @@
 #include "ui/Console.h"
 #include <algorithm> // std::max
 #include <iostream>
-#include "game/GameController.h"
+#include "game/GameMediator.h"
 
 namespace {
     // ===== цвета ANSI =====
@@ -55,7 +55,7 @@ namespace {
         return background.empty() ? codes : background + ";" + codes;
     }
 
-    std::string cellAt(const GameController& world, int x, int y) {
+    std::string cellAt(const GameMediator& world, int x, int y) {
         const Base& base = world.base();
         const Unit* unit = world.field().getUnit(x, y);
         const NeutralObject* object = world.map().getNeutralObjectAt(x, y);
@@ -248,7 +248,7 @@ std::vector<std::string> unitLines(const GameField& field) {
     return lines;
 }
 
-std::vector<std::string> mapLines(const GameController& world) {
+std::vector<std::string> mapLines(const GameMediator& world) {
     const GameField& field = world.field();
     std::vector<std::string> lines = {gridHeader(field.width())};
     for (int y = 0; y < field.height(); ++y) {
@@ -281,7 +281,7 @@ std::vector<std::string> shortLegendLines() {
     };
 }
 
-std::string baseLine(const GameController& world) {
+std::string baseLine(const GameMediator& world) {
     const Base& base = world.base();
     return paint("База", "1") + " " + point(base.x(), base.y()) + "   юнитов "
          + std::to_string(base.unitCount()) + "/" + std::to_string(base.maxUnits())
@@ -290,7 +290,7 @@ std::string baseLine(const GameController& world) {
          + "   защита " + std::to_string(base.defenseLevel());
 }
 
-std::vector<std::string> unitLines(const GameController& world) {
+std::vector<std::string> unitLines(const GameMediator& world) {
     std::vector<std::string> lines;
     for (const Unit& unit : world.field()) {
         std::string place = point(unit.x(), unit.y()) + " " + world.map().terrainAt(unit.x(), unit.y()).name();

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-class GameController;
+class GameMediator;
 class GameField;
 class Unit;
 
@@ -43,11 +43,11 @@ namespace ui {
     std::vector<std::string> unitLines(const GameField& field);
 
     // ЛР2: карта с ландшафтом, объектами и базой
-    std::vector<std::string> mapLines(const GameController& world);
+    std::vector<std::string> mapLines(const GameMediator& world);
     std::vector<std::string> legendLines(); // полная легенда — для главного экрана
     std::vector<std::string> shortLegendLines(); // короткая — под картой в сценариях
-    std::string baseLine(const GameController& world); // состояние базы одной строкой
-    std::vector<std::string> unitLines(const GameController& world); // юниты с клеткой ландшафта
+    std::string baseLine(const GameMediator& world); // состояние базы одной строкой
+    std::vector<std::string> unitLines(const GameMediator& world); // юниты с клеткой ландшафта
     std::string colorLogLine(const std::string& line); // подсветка строк журнала
 
     // главный экран: слева left, справа right, снизу журнал

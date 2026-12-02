@@ -13,7 +13,7 @@
 #include "factories/CavalryFactory.h"
 #include "factories/InfantryFactory.h"
 #include "field/GameField.h"
-#include "game/GameController.h"
+#include "game/GameMediator.h"
 #include "neutral/Altar.h"
 #include "neutral/EnergySource.h"
 #include "neutral/Trap.h"
@@ -77,7 +77,7 @@ namespace {
 4. Массовый урон всем юнитам (проверка итератора)
 5. Удаление во время обхода (проверка устойчивости итератора)
 
-Сценарии ЛР2 (через GameController):
+Сценарии ЛР2 (через GameMediator):
 6. База: создание юнитов через фабрики, размещение, отказы
 7. Ландшафт и TerrainProxy: скорость, проходимость, позиция при отказе
 8. Нейтральные объекты и Strategy: один алтарь — разные категории
@@ -119,7 +119,7 @@ std::string fieldSummary(const std::string& name, const GameField& field) {
 }
 
 // ЛР2: карта мира и короткая легенда / база и юниты
-void setWorldView(ScenarioScreen& screen, const GameController& world) {
+void setWorldView(ScenarioScreen& screen, const GameMediator& world) {
     screen.setView(
         [&world]() {
             Lines lines = ui::mapLines(world);
@@ -402,7 +402,7 @@ void scenBase() {
     ArcherFactory archers;
     CavalryFactory cavalry;
     // база в (0,0), лимит 4 юнита; ресурсов 200, юнит стоит 50
-    GameController world(kLayout, kBaseX, kBaseY, 4);
+    GameMediator world(kLayout, kBaseX, kBaseY, 4);
     const Base& base = world.base();
     setWorldView(screen, world);
 
@@ -453,7 +453,7 @@ void scenTerrain() {
     ScenarioScreen screen("ЛР2 · 7. Ландшафт и TerrainProxy");
     InfantryFactory infantry;
     CavalryFactory cavalry;
-    GameController world(kLayout, kBaseX, kBaseY, 4);
+    GameMediator world(kLayout, kBaseX, kBaseY, 4);
     setWorldView(screen, world);
 
     screen.addStep("Три юнита на равнине",
@@ -507,7 +507,7 @@ void scenObjects() {
     InfantryFactory infantry;
     ArcherFactory archers;
     CavalryFactory cavalry;
-    GameController world(kLayout, kBaseX, kBaseY, 4);
+    GameMediator world(kLayout, kBaseX, kBaseY, 4);
     const Base& base = world.base();
     setWorldView(screen, world);
 
@@ -583,7 +583,7 @@ void scenDeath() {
     ScenarioScreen screen("ЛР2 · 9. Гибель юнита: Observer");
     InfantryFactory infantry;
     ArcherFactory archers;
-    GameController world(kLayout, kBaseX, kBaseY, 2);
+    GameMediator world(kLayout, kBaseX, kBaseY, 2);
     const Base& base = world.base();
     setWorldView(screen, world);
 
@@ -669,9 +669,9 @@ void runScenario(int number) {
 
 // ===================== Главный экран =====================
 // мир песочницы; unique_ptr — чтобы пересоздать мир командой «новый мир»
-// (GameController нельзя копировать и перемещать: база держит ссылки на его поля)
-std::unique_ptr<GameController> makeSandboxWorld() {
-    auto world = std::make_unique<GameController>(kSandboxLayout, kBaseX, kBaseY, kSandboxMaxUnits);
+// (GameMediator нельзя копировать и перемещать: база держит ссылки на его поля)
+std::unique_ptr<GameMediator> makeSandboxWorld() {
+    auto world = std::make_unique<GameMediator>(kSandboxLayout, kBaseX, kBaseY, kSandboxMaxUnits);
     world->placeObject(6, 1, std::make_unique<Altar>());
     world->placeObject(13, 16, std::make_unique<Altar>());
     world->placeObject(14, 0, std::make_unique<TreasureChest>());
@@ -712,7 +712,7 @@ void runAction(const std::string& title, const std::function<void()>& action,
     addToJournal(journal, lines);
 }
 
-std::vector<std::string> menuLines(const GameController& world) {
+std::vector<std::string> menuLines(const GameMediator& world) {
     std::vector<std::string> lines = {
         ui::paint("МЕНЮ", "1"),
         " 1  создать юнита",
@@ -784,7 +784,7 @@ int main() {
     ArcherFactory archers;
     CavalryFactory cavalry;
 
-    std::unique_ptr<GameController> world = makeSandboxWorld();
+    std::unique_ptr<GameMediator> world = makeSandboxWorld();
     std::deque<std::string> journal = {"Песочница: создавайте юнитов и ходите ими. Сценарии — пункты 6 и 7."};
 
     while (true) {

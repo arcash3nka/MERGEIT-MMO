@@ -38,7 +38,7 @@ private:
     int nextBuildingId_; // ID каждого здания базы
     std::set<Technology> researched_; // изученные технологии
 
-    // поле и карта принадлежат GameController; база с ними работает, но не владеет
+    // поле и карта принадлежат GameMediator; база с ними работает, но не владеет
     GameField& field_;
     const TerrainMap& map_;
 
@@ -50,8 +50,8 @@ private:
     // выдать бонусы за исследования
     void applyUpgrades();
 
-    // для изменения склада
-    Building* findBuilding(int buildingId);
+    // то же самое, что и findBuilding, но с правом менять склад только внутри базы
+    Building* editableBuilding(int buildingId);
 
 public:
     Base(GameField& field, const TerrainMap& map, int x, int y, int maxUnits);
@@ -84,7 +84,7 @@ public:
     bool distribute(int buildingId, int amount); // переложить ресурсы из склада базы в склад здания
     bool research(Technology technology); // изучить технологию
     bool produceUnit(int buildingId, const UnitFactory& factory, UnitKind kind, int x, int y); // создать юнита в здании
-    bool occupies(int x, int y) const; // проверка занята ли клетка базой
+    bool occupies(int x, int y) const; // проверка: занята ли клетка базой или её зданием
 
     // геттеры
     const Building* findBuilding(int buildingId) const; // nullptr - нет такого здания

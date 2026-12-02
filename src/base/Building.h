@@ -1,7 +1,8 @@
 #pragma once
 #include <optional>
+#include <string>
 #include <vector>
-#include "units/Unit.h"
+#include "units/Unit.h" // UnitCategory
 
 // типы зданий
 // три производства - фабрики для войск
@@ -27,7 +28,7 @@ const std::vector<BuildingInfo>& allBuildingTypes();
 // инфа по зданиям
 const BuildingInfo& buildingInfo(BuildingType type);
 
-// ищет здании по слову из команды ("barracks")
+// ищет тип здания по слову из команды ("barracks")
 // optional: слова может не быть в таблице — тогда вернётся std::nullopt (пусто),
 std::optional<BuildingType> buildingTypeFromId(const std::string& id);
 
@@ -53,7 +54,7 @@ public:
     void withdraw(int amount); // 0 < amount <= stock
 
     // что умеет здание решает его тип
-    bool canProduce(UnitCategory catefory) const;
+    bool canProduce(UnitCategory category) const;
     bool canResearch() const;
 
     int id() const;

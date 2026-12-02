@@ -15,7 +15,7 @@
 #include "factories/CavalryFactory.h"
 #include "factories/InfantryFactory.h"
 #include "field/GameField.h"
-#include "game/GameController.h"
+#include "game/GameMediator.h"
 #include "neutral/Altar.h"
 #include "neutral/EnergySource.h"
 #include "neutral/Trap.h"
@@ -437,12 +437,12 @@ void testEnergySourceDoesNotRevive() {
     assert(unit.health() == 0);
 }
 
-// ===================== GameController =====================
+// ===================== GameMediator =====================
 // раскладка kTestLayout: (1,1) — лес, (2,1) — болото, остальное — равнина; база в (0,0)
 void testMoveRefusalKeepsPosition() {
     InfantryFactory infantry;
     CavalryFactory cavalry;
-    GameController world(kTestLayout, 0, 0, 5);
+    GameMediator world(kTestLayout, 0, 0, 5);
     world.spawnUnit(infantry, UnitKind::Heavy, 0, 1); // Tank, скорость 1
     world.spawnUnit(cavalry, UnitKind::Light, 3, 0);  // Lightcavalry, скорость 4
 
@@ -467,7 +467,7 @@ void testMoveRefusalKeepsPosition() {
 
 void testMoveSpeedFromSwamp() {
     CavalryFactory cavalry;
-    GameController world(kTestLayout, 0, 0, 5);
+    GameMediator world(kTestLayout, 0, 0, 5);
     world.spawnUnit(cavalry, UnitKind::Light, 2, 1); // Lightcavalry в болоте
 
     // из болота скорость 4 * 0.5 = 2; до (0,2) расстояние 3 — отказ, позиция прежняя
@@ -483,7 +483,7 @@ void testMoveSpeedFromSwamp() {
 void testAttackKillsAndCleansUp() {
     InfantryFactory infantry;
     ArcherFactory archers;
-    GameController world(kTestLayout, 0, 0, 5);
+    GameMediator world(kTestLayout, 0, 0, 5);
     world.spawnUnit(archers, UnitKind::Heavy, 1, 0);  // Crossbowman, атака 50
     world.spawnUnit(infantry, UnitKind::Light, 2, 0); // Swordsman, hp 100
 
@@ -537,7 +537,7 @@ int main() {
     testMoveRefusalKeepsPosition();
     testMoveSpeedFromSwamp();
     testAttackKillsAndCleansUp();
-    std::cout << "GameController: OK\n";
+    std::cout << "GameMediator: OK\n";
 
     std::cout << "\nВсе тесты пройдены\n";
     return 0;
