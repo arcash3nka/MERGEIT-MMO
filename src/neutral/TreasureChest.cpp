@@ -28,3 +28,7 @@ char TreasureChest::symbol() const {
 bool TreasureChest::isActive() const {
     return !opened_;
 }
+
+bool TreasureChest::givesResources() const {
+    return true;
+}

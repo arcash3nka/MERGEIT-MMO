@@ -13,4 +13,6 @@ public:
     std::string name() const override;
     char symbol() const override;
     bool isActive() const override;
+
+    bool givesResources() const override; // сундук - единственный нейтральный объект, с которого можно что то собрать
 };
