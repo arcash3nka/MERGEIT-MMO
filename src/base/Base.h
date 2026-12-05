@@ -1,11 +1,15 @@
 #pragma once
+#include <iosfwd>
 #include <set>
+#include <string>
 #include <vector>
 #include <optional>
 #include "attributes/Health.h"
 #include "base/Building.h"
 #include "base/Technology.h"
 #include "factories/UnitFactory.h"
+#include "logging/ILogger.h"
+#include "logging/UnitLogObserver.h"
 #include "observer/IObserver.h"
 
 class GameField;
@@ -42,10 +46,17 @@ private:
     GameField& field_;
     const TerrainMap& map_;
 
+    // журнал принадлежит фасаду
+    ILogger& logger_;
+    // подписчит журналист: база подписывает его вместе с собой на каждого юнита
+    UnitLogObserver unitLog_;
+
+    void log(LogLevel level, const std::string& message) const;
+
     // общий путь создания юнита для createUnit и produceUnit
     // проверки, фабрики, поле и тд
     // ресурсы не списывает
-    bool placeUnit(const UnitFactory& factory, UnitKind kind, int x, int y);
+    const Unit* placeUnit(const UnitFactory& factory, UnitKind kind, int x, int y);
 
     // выдать бонусы за исследования
     void applyUpgrades();
@@ -54,7 +65,7 @@ private:
     Building* editableBuilding(int buildingId);
 
 public:
-    Base(GameField& field, const TerrainMap& map, int x, int y, int maxUnits);
+    Base(GameField& field, const TerrainMap& map, int x, int y, int maxUnits, ILogger& logger);
 
     // копия базы держала бы те же ссылки и дублировала бы подписки — нельзя
     Base(const Base&) = delete;
@@ -106,3 +117,5 @@ public:
 
     static int unitCost(); // цена одного юнита в ресурсах
 };
+
+std::ostream& operator<<(std::ostream& out, const Base& base);
