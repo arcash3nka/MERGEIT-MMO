@@ -344,11 +344,23 @@ std::string colorLogLine(const std::string& line) {
     if (line.find('\033') != std::string::npos) { // строка уже раскрашена (например, check)
         return line;
     }
-    if (line.find("[Proxy]") != std::string::npos) {
-        return paint(line, "36");
+    // ЛР4: уровень записи журнала узнаём в любом из трёх форматов: text, csv, json
+    auto hasLevel = [&line](const std::string& level) {
+        return line.find("[" + level + "]") != std::string::npos
+            || line.find(";" + level + ";") != std::string::npos
+            || line.find("\"level\":\"" + level + "\"") != std::string::npos;
+    };
+    if (hasLevel("ALERT")) {
+        return paint(line, "1;91");
     }
-    if (line.find("[База]") != std::string::npos) {
+    if (hasLevel("ERROR")) {
+        return paint(line, "91");
+    }
+    if (hasLevel("WARNING")) {
         return paint(line, "33");
+    }
+    if (line.find("[ENV]") != std::string::npos || line.find(";ENV;") != std::string::npos) {
+        return paint(line, "36");
     }
     if (line.find("Ошибка") != std::string::npos || line.find("отказ") != std::string::npos) {
         return paint(line, "91");

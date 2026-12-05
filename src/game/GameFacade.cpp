@@ -1,11 +1,14 @@
 #include "game/GameFacade.h"
-#include <cctype>  // std::tolower
-#include <sstream> // std::istringstream — разбить строку на слова
-#include <utility> // std::move
+#include <cctype>    // std::tolower
+#include <sstream>   // std::istringstream — разбить строку на слова
+#include <stdexcept> // std::invalid_argument, std::runtime_error
+#include <utility>   // std::move
 #include "handlers/BaseHandlers.h"
 #include "handlers/CommandError.h"
 #include "handlers/InfoHandlers.h"
+#include "handlers/LogHandlers.h"
 #include "handlers/UnitHandlers.h"
+#include "logging/LogFactory.h"
 #include "neutral/NeutralObject.h"
 
 namespace {
@@ -37,6 +40,15 @@ namespace {
         return line;
     }
 
+    // слова обратно в одну строку — так ввод попадает в журнал в едином виде
+    std::string joinWords(const Words& words) {
+        std::string text;
+        for (const std::string& word : words) {
+            text += (text.empty() ? "" : " ") + word;
+        }
+        return text;
+    }
+
     // склеить строки через перевод строки — сообщение ActionResult бывает многострочным
     std::string joinLines(const std::vector<std::string>& lines) {
         std::string text;
@@ -48,7 +60,9 @@ namespace {
 }
 
 GameFacade::GameFacade(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits)
-    : mediator_(layout, baseX, baseY, baseMaxUnits), chain_(buildChain()) {}
+    : logger_(createLogger("console", "", createFormatter("text")), createFormatter("text")),
+      mediator_(layout, baseX, baseY, baseMaxUnits, logger_),
+      chain_(buildChain()) {}
 
 std::unique_ptr<Handler> GameFacade::buildChain() {
     // порядок звеньев не влияет на результат: у каждого своё первое слово
@@ -62,8 +76,14 @@ std::unique_ptr<Handler> GameFacade::buildChain() {
         .setNext(std::make_unique<DistributeHandler>())
         .setNext(std::make_unique<ProduceHandler>())
         .setNext(std::make_unique<StatsHandler>())
-        .setNext(std::make_unique<HelpHandler>());
+        .setNext(std::make_unique<HelpHandler>())
+        .setNext(std::make_unique<SetLoggerHandler>())
+        .setNext(std::make_unique<SetFormatHandler>());
     return first;
+}
+
+void GameFacade::logUser(LogLevel level, const std::string& message) {
+    logger_.log(LogEvent(level, "USER", message));
 }
 
 ActionResult GameFacade::processInput(const std::string& input) {
@@ -71,18 +91,52 @@ ActionResult GameFacade::processInput(const std::string& input) {
     if (words.empty()) {
         return ActionResult::failure("пустая команда — help покажет список");
     }
+    const std::string line = joinWords(words); // ввод в нижнем регистре и с одиночными пробелами
 
     std::unique_ptr<Command> command;
     try {
         command = chain_->handle(words);
     } catch (const CommandError& error) {
         // команда узнана, но аргументы неверные: объекта команды нет — выполнять нечего
+        logUser(LogLevel::Warning, line + " — " + error.what());
         return ActionResult::failure(error.what());
     }
     if (!command) {
+        logUser(LogLevel::Warning, line + " — неизвестная команда");
         return ActionResult::failure("неизвестная команда «" + words[0] + "» — help покажет список");
     }
-    return command->execute(*this); // команда вызовет один из прикладных методов ниже
+
+    if (!command->isJournaled()) {
+        return command->execute(*this); // настройка журнала: в журнал не пишется
+    }
+    logUser(LogLevel::Info, line);
+    ActionResult result = command->execute(*this); // команда вызовет один из прикладных методов ниже
+    if (!result.ok()) {
+        logUser(LogLevel::Warning, "отказ: " + result.message());
+    }
+    return result;
+}
+
+// ===================== журнал =====================
+
+ActionResult GameFacade::setLogger(const std::string& type, const std::string& fileName) {
+    try {
+        logger_.setLoggerFromString(type, fileName);
+    } catch (const std::invalid_argument& error) {
+        return ActionResult::failure(error.what());
+    } catch (const std::runtime_error& error) {
+        return ActionResult::failure(std::string(error.what()) + " — журнал не изменён");
+    }
+    return ActionResult::success(fileName.empty() ? "журнал: " + type : "журнал: файл " + fileName);
+}
+
+ActionResult GameFacade::setFormat(const std::string& type) {
+    try {
+        logger_.setFormatterFromString(type);
+    } catch (const std::invalid_argument& error) {
+        return ActionResult::failure(error.what());
+    }
+    return ActionResult::success("формат журнала: " + type);
 }
 
 // ===================== прикладные операции: делегирование посреднику =====================

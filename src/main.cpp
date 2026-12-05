@@ -1,5 +1,7 @@
-#include <algorithm> // std::count_if, std::all_of
+#include <algorithm> // std::count_if, std::all_of, std::any_of
+#include <cstdio>    // std::remove — удалить файл журнала перед сценарием
 #include <deque>     // std::deque — журнал: добавляем в конец, старое убираем из начала
+#include <fstream>   // std::ifstream — прочитать файл журнала в сценарии ЛР4
 #include <iostream>
 #include <memory> // std::make_unique, std::unique_ptr
 #include <sstream> // std::istringstream — разбор чисел из введённой строки
@@ -14,6 +16,8 @@
 #include "field/GameField.h"
 #include "game/GameFacade.h"
 #include "game/GameMediator.h"
+#include "logging/ConsoleLogger.h"
+#include "logging/LogFactory.h"
 #include "neutral/Altar.h"
 #include "neutral/EnergySource.h"
 #include "neutral/NeutralObject.h"
@@ -105,7 +109,13 @@ namespace {
 13. Сбор ресурсов и распределение: повтор события, единый учёт ресурсов
 14. Ошибки ввода и отказы без побочных изменений
 
-Главный экран — игра ЛР3: слева карта, справа база и подсказка, снизу журнал.
+Сценарии ЛР4 (журнал: LoggingProxy + форматтеры + логгеры):
+15. Журнал в консоль, текстовый формат: ход и атака
+16. Журнал в файл, формат JSON; закрытие файла при смене логгера (RAII)
+17. Гибель юнита (ALERT), отключение журнала (null) и повторное включение
+18. Смена формата на лету: CSV -> текст
+
+Главный экран — игра (ЛР3–ЛР4): слева карта, справа база и подсказка, снизу журнал.
 Игрок вводит текстовые команды; они идут в GameFacade::processInput.
 Служебные слова программы (не игры): scenarios, new, quit.
 Сценарии запускаются на весь экран и идут по шагам (ScenarioScreen):
@@ -427,7 +437,9 @@ void scenBase() {
     ArcherFactory archers;
     CavalryFactory cavalry;
     // база в (0,0), лимит 4 юнита; ресурсов 200, юнит стоит 50
-    GameMediator world(kLayout, kBaseX, kBaseY, 4);
+    // ЛР4: журнал сценария — в консоль, текстом; объявлен ДО мира, значит, переживёт его
+    ConsoleLogger console(createFormatter("text"));
+    GameMediator world(kLayout, kBaseX, kBaseY, 4, console);
     const Base& base = world.base();
     setWorldView(screen, world);
 
@@ -478,7 +490,9 @@ void scenTerrain() {
     ScenarioScreen screen("ЛР2 · 7. Ландшафт и TerrainProxy");
     InfantryFactory infantry;
     CavalryFactory cavalry;
-    GameMediator world(kLayout, kBaseX, kBaseY, 4);
+    // ЛР4: журнал сценария — в консоль, текстом; объявлен ДО мира, значит, переживёт его
+    ConsoleLogger console(createFormatter("text"));
+    GameMediator world(kLayout, kBaseX, kBaseY, 4, console);
     setWorldView(screen, world);
 
     screen.addStep("Три юнита на равнине",
@@ -532,7 +546,9 @@ void scenObjects() {
     InfantryFactory infantry;
     ArcherFactory archers;
     CavalryFactory cavalry;
-    GameMediator world(kLayout, kBaseX, kBaseY, 4);
+    // ЛР4: журнал сценария — в консоль, текстом; объявлен ДО мира, значит, переживёт его
+    ConsoleLogger console(createFormatter("text"));
+    GameMediator world(kLayout, kBaseX, kBaseY, 4, console);
     const Base& base = world.base();
     setWorldView(screen, world);
 
@@ -608,7 +624,9 @@ void scenDeath() {
     ScenarioScreen screen("ЛР2 · 9. Гибель юнита: Observer");
     InfantryFactory infantry;
     ArcherFactory archers;
-    GameMediator world(kLayout, kBaseX, kBaseY, 2);
+    // ЛР4: журнал сценария — в консоль, текстом; объявлен ДО мира, значит, переживёт его
+    ConsoleLogger console(createFormatter("text"));
+    GameMediator world(kLayout, kBaseX, kBaseY, 2, console);
     const Base& base = world.base();
     setWorldView(screen, world);
 
@@ -643,7 +661,8 @@ void scenDeath() {
             std::cout << ui::check(world.unitAt(2, 1)->health() == 65, "hp Swordsman 100 -> 65") << "\n";
         });
     screen.addStep("Копия поля без подписок",
-        "Копия юнита не получает подписчиков: урон в копии до базы не доходит — в логе нет строки [База].",
+        "Копия юнита не получает подписчиков: урон в копии ни до базы, ни до журнала не доходит — "
+        "в журнале нет записи COMBAT.",
         [&]() {
             GameField copy(world.field());
             Unit* copied = copy.getUnit(2, 1);
@@ -1004,6 +1023,220 @@ void scenRefusals() {
     screen.run();
 }
 
+// ===================== Сценарии ЛР4 =====================
+// выполнить команду и отдельно поймать всё, что она напечатала (журнал в консоли — тоже)
+// перехват вложенный: внутри шага ScenarioScreen уже перехватывает std::cout,
+// наш OutputCapture временно забирает поток себе, а в деструкторе возвращает его обратно шагу
+Lines playCaptured(GameFacade& game, const std::string& input) {
+    Lines lines;
+    {
+        OutputCapture capture;
+        play(game, input);
+        lines = capture.lines();
+    }
+    for (const std::string& line : lines) {
+        std::cout << line << "\n"; // показать на экране шага то, что перехватили
+    }
+    return lines;
+}
+
+// есть ли строка, содержащая text
+bool hasLine(const Lines& lines, const std::string& text) {
+    return std::any_of(lines.begin(), lines.end(),
+                       [&text](const std::string& line) { return line.find(text) != std::string::npos; });
+}
+
+// файл построчно; std::ifstream закроется сам на выходе из функции (RAII)
+Lines readFileLines(const std::string& fileName) {
+    Lines lines;
+    std::ifstream file(fileName);
+    std::string line;
+    while (std::getline(file, line)) {
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+// 15. Журнал в консоль, текстовый формат
+void scenLogConsoleText() {
+    ScenarioScreen screen("ЛР4 · 15. Журнал в консоль, текстовый формат");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    setWorldView(screen, game.world());
+    int swordsman = -1;
+    int crossbowman = -1;
+
+    screen.addStep("set_logger console, set_format text",
+        "Команды журнала проходят по той же цепочке обязанностей: SetLoggerHandler и SetFormatHandler создают "
+        "команды, фасад вызывает LoggingProxy. Сами эти команды в журнал не пишутся — это настройка, а не игра. "
+        "Создание юнитов пишет база: [BASE].",
+        [&]() {
+            bool logger = play(game, "set_logger console").ok();
+            bool format = play(game, "set_format text").ok();
+            Lines lines = playCaptured(game, "create unit swordsman at 5,5");
+            play(game, "create unit crossbowman at 4,4");
+            swordsman = unitIdAt(game, 5, 5);
+            crossbowman = unitIdAt(game, 4, 4);
+            std::cout << ui::check(logger && format && hasLine(lines, "[INFO] [USER] create unit swordsman")
+                                       && hasLine(lines, "[INFO] [BASE] создан Swordsman"),
+                                   "журнал включён; в консоли [USER] и [BASE]") << "\n";
+        });
+    screen.addStep("move unit <id> to 5,6",
+        "Сначала запись USER — ввод игрока, потом UNIT — её последствие. Ход журналирует не посредник, а сам "
+        "юнит: Unit::move шлёт событие Moved, подписчик UnitLogObserver переводит его в запись журнала.",
+        [&]() {
+            Lines lines = playCaptured(game, "move unit " + std::to_string(swordsman) + " to 5,6");
+            std::cout << ui::check(hasLine(lines, "[USER] move unit") && hasLine(lines, "[UNIT:Swordsman]")
+                                       && hasLine(lines, "перемещается в (5, 6)"),
+                                   "записи USER и UNIT:Swordsman") << "\n";
+        });
+    screen.addStep("attack unit <crossbowman> target <swordsman>",
+        "Одна атака — три записи из разных источников: ввод (USER), действие юнита (UNIT), урон (COMBAT). "
+        "Каждый факт записан ровно один раз — посредник их не дублирует.",
+        [&]() {
+            Lines lines = playCaptured(game, "attack unit " + std::to_string(crossbowman) + " target "
+                                                 + std::to_string(swordsman));
+            std::cout << ui::check(hasLine(lines, "[USER] attack") && hasLine(lines, "[UNIT:Crossbowman]")
+                                       && hasLine(lines, "[COMBAT]") && hasLine(lines, "hp 55/100"),
+                                   "USER, UNIT:Crossbowman, COMBAT; у мечника hp 55/100") << "\n";
+        });
+    screen.run();
+}
+
+// 16. Журнал в файл, формат JSON
+void scenLogFileJson() {
+    const std::string kFile = "game_log.json";
+    ScenarioScreen screen("ЛР4 · 16. Журнал в файл, формат JSON");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    setWorldView(screen, game.world());
+    std::size_t recordsBefore = 0;
+
+    screen.addStep("set_logger file " + kFile + ", set_format json",
+        "LoggingProxy создаёт FileLogger: файл открывается в конструкторе (RAII). Если открыть не удалось — "
+        "исключение, и прокси оставляет прежний логгер. Файл перед сценарием удалён, чтобы записи были только наши.",
+        [&]() {
+            std::remove(kFile.c_str());
+            bool logger = play(game, "set_logger file " + kFile).ok();
+            bool format = play(game, "set_format json").ok();
+            std::cout << ui::check(logger && format, "журнал: файл " + kFile + ", формат json") << "\n";
+        });
+    screen.addStep("build barracks at 3,3",
+        "В консоли — только ввод и итог команды, записей журнала нет. Записи ушли в файл: по одному JSON-объекту "
+        "на строку, строки экранированы сериализатором.",
+        [&]() {
+            Lines console = playCaptured(game, "build barracks at 3,3");
+            Lines file = readFileLines(kFile);
+            std::cout << "  содержимое " << kFile << ":\n";
+            for (const std::string& line : file) {
+                std::cout << "  " << line << "\n";
+            }
+            recordsBefore = file.size();
+            std::cout << ui::check(!hasLine(console, "[USER]") && !hasLine(console, "\"source\""),
+                                   "в консоли записей журнала нет") << "\n";
+            std::cout << ui::check(hasLine(file, "\"source\":\"USER\",\"message\":\"build barracks at 3,3\"")
+                                       && hasLine(file, "\"source\":\"BASE\""),
+                                   "в файле записи USER и BASE") << "\n";
+        });
+    screen.addStep("set_logger console, затем stats",
+        "Прокси заменяет получателя: прежний FileLogger удаляется, деструктор std::ofstream закрывает файл. "
+        "Новые записи идут в консоль, файл больше не растёт. Формат остался JSON: его хранит прокси "
+        "и сам передаёт новому логгеру.",
+        [&]() {
+            play(game, "set_logger console");
+            Lines console = playCaptured(game, "stats");
+            std::cout << ui::check(hasLine(console, "\"source\":\"USER\",\"message\":\"stats\"")
+                                       && readFileLines(kFile).size() == recordsBefore,
+                                   "запись USER stats в консоли (JSON), в файле по-прежнему "
+                                       + std::to_string(recordsBefore) + " записи") << "\n";
+        });
+    screen.run();
+}
+
+// 17. Гибель юнита (ALERT), отключение и повторное включение журнала
+void scenLogAlertAndNull() {
+    ScenarioScreen screen("ЛР4 · 17. ALERT, отключение журнала и повторное включение");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    const Base& base = game.world().base();
+    setWorldView(screen, game.world());
+    int swordsman = -1;
+    int crossbowman = -1;
+
+    screen.addStep("Мечник и арбалетчик",
+        "Арбалетчик (атака 50) против мечника (hp 100, броня 5): по 45 урона за выстрел.",
+        [&]() {
+            play(game, "create unit swordsman at 5,5");
+            play(game, "create unit crossbowman at 4,4");
+            swordsman = unitIdAt(game, 5, 5);
+            crossbowman = unitIdAt(game, 4, 4);
+            std::cout << ui::check(swordsman > 0 && crossbowman > 0, "оба юнита на поле") << "\n";
+        });
+    screen.addStep("Три выстрела — гибель",
+        "Destroyed — событие уровня ALERT из источника COMBAT. Затем база пишет, что место освободилось.",
+        [&]() {
+            std::string attack = "attack unit " + std::to_string(crossbowman) + " target " + std::to_string(swordsman);
+            play(game, attack);
+            play(game, attack);
+            Lines lines = playCaptured(game, attack);
+            std::cout << ui::check(hasLine(lines, "[ALERT] [COMBAT] Swordsman (ID=" + std::to_string(swordsman)
+                                                      + ") уничтожен!"),
+                                   "[ALERT] [COMBAT] ... уничтожен!") << "\n";
+        });
+    screen.addStep("set_logger null, create unit swordsman",
+        "NullLogger — «нулевой объект»: игра пишет в журнал как обычно, но записи никуда не уходят. "
+        "Юнит при этом создаётся — журнал не влияет на игру.",
+        [&]() {
+            play(game, "set_logger null");
+            int units = base.unitCount();
+            Lines lines = playCaptured(game, "create unit swordsman at 5,5");
+            std::cout << ui::check(!hasLine(lines, "[USER]") && !hasLine(lines, "[BASE]")
+                                       && base.unitCount() == units + 1,
+                                   "записей нет, юнит создан") << "\n";
+        });
+    screen.addStep("set_logger console, stats",
+        "Журнал включён снова — с тем же форматом, что был до отключения: формат хранит прокси, а не логгер.",
+        [&]() {
+            play(game, "set_logger console");
+            Lines lines = playCaptured(game, "stats");
+            std::cout << ui::check(hasLine(lines, "[INFO] [USER] stats"), "[INFO] [USER] stats") << "\n";
+        });
+    screen.run();
+}
+
+// 18. Смена формата на лету
+void scenLogSwitchFormat() {
+    ScenarioScreen screen("ЛР4 · 18. Смена формата на лету: CSV -> текст");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    game.placeObject(7, 0, std::make_unique<TreasureChest>());
+    game.placeObject(7, 2, std::make_unique<TreasureChest>());
+    setWorldView(screen, game.world());
+    int worker = -1;
+    int firstChest = objectIdAt(game, 7, 0);
+    int secondChest = objectIdAt(game, 7, 2);
+
+    screen.addStep("set_format csv, collect",
+        "Прокси передаёт новый форматтер текущему логгеру — сам логгер не меняется. "
+        "CSV: поля через ';', разделитель внутри полей заменён пробелом.",
+        [&]() {
+            play(game, "create unit swordsman at 7,1");
+            worker = unitIdAt(game, 7, 1);
+            play(game, "set_format csv");
+            Lines lines = playCaptured(game, "collect unit " + std::to_string(worker) + " from "
+                                                 + std::to_string(firstChest));
+            std::cout << ui::check(hasLine(lines, ";INFO;USER;collect unit") && hasLine(lines, ";INFO;UNIT:Swordsman;"),
+                                   "записи в CSV") << "\n";
+        });
+    screen.addStep("set_format text, collect",
+        "Та же команда для второго сундука — уже текстом. Логгер всё тот же ConsoleLogger.",
+        [&]() {
+            play(game, "set_format text");
+            Lines lines = playCaptured(game, "collect unit " + std::to_string(worker) + " from "
+                                                 + std::to_string(secondChest));
+            std::cout << ui::check(hasLine(lines, "[INFO] [USER] collect unit")
+                                       && hasLine(lines, "[INFO] [UNIT:Swordsman]"),
+                                   "записи в тексте") << "\n";
+        });
+    screen.run();
+}
+
 // ===================== Ввод =====================
 // читает строку целиком: так в потоке не остаётся лишних '\n', и Enter работает предсказуемо
 // false — ввод закончился (EOF)
@@ -1035,7 +1268,7 @@ std::string trim(const std::string& text) {
 }
 
 // ===================== Сценарии на весь экран =====================
-constexpr int kScenarioCount = 14;
+constexpr int kScenarioCount = 18;
 
 // каждый сценарий сам показывает свои шаги и ждёт Enter
 void runScenario(int number) {
@@ -1054,6 +1287,10 @@ void runScenario(int number) {
         case 12: scenBuildResearchProduce(); break;
         case 13: scenCollectDistribute(); break;
         case 14: scenRefusals(); break;
+        case 15: scenLogConsoleText(); break;
+        case 16: scenLogFileJson(); break;
+        case 17: scenLogAlertAndNull(); break;
+        case 18: scenLogSwitchFormat(); break;
         default: break; // номер уже проверен в main
     }
 }
@@ -1078,6 +1315,11 @@ std::vector<std::string> scenarioLines() {
         " 12  здания, исследование, производство",
         " 13  сбор и распределение ресурсов",
         " 14  ошибки и отказы",
+        ui::paint("ЛР4", "1"),
+        " 15  журнал: консоль, текст",
+        " 16  журнал: файл, JSON",
+        " 17  ALERT, null и обратно",
+        " 18  формат на лету: CSV -> текст",
         "",
         ui::paint(" номер + Enter — запустить", "90"),
         ui::paint(" пустой Enter — назад", "90"),
@@ -1148,6 +1390,8 @@ std::vector<std::string> sidePanel(const GameFacade& game) {
         " build  research  distribute  produce",
         " stats [units|buildings|resources|",
         "        research|objects|unit <id>]",
+        " set_logger console|null|file <имя>",
+        " set_format text|json|csv",
         "",
         ui::paint("ПРОГРАММА", "1"),
         " scenarios  new  quit",
@@ -1162,8 +1406,9 @@ std::vector<std::string> sidePanel(const GameFacade& game) {
 int main() {
     std::unique_ptr<GameFacade> game = makeGame();
     std::deque<std::string> journal = {
-        "ЛР3: введите команду, например «create unit swordsman at 3,2», или help.",
-        "scenarios — сценарии ЛР1–ЛР3, new — новый мир, quit — выход.",
+        "ЛР4: введите команду, например «create unit swordsman at 3,2», или help.",
+        "журнал: set_logger console|null|file <имя>, set_format text|json|csv.",
+        "scenarios — сценарии ЛР1–ЛР4, new — новый мир, quit — выход.",
     };
 
     while (true) {

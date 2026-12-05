@@ -12,4 +12,8 @@ public:
     virtual ~Command() = default;
 
     virtual ActionResult execute(GameFacade& game) const = 0;
+
+    virtual bool isJournaled() const {
+        return true;
+    }
 };

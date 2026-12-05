@@ -1,9 +1,14 @@
-// модульные тесты классов ЛР1, ЛР2 и ЛР3
+// модульные тесты классов ЛР1, ЛР2, ЛР3 и ЛР4
 // assert: если условие ложно — программа падает и пишет файл и строку проверки
 // поэтому собирать тесты нужно БЕЗ -DNDEBUG, иначе assert отключится
-// строки [Proxy] и [База] в выводе — это логи самих классов, а не ошибки
+// строки [INFO] / [WARNING] в выводе — это журнал фасадов из тестов ЛР3, а не ошибки
+#include <algorithm> // std::count, std::count_if
 #include <cassert>
+#include <cstdio>  // std::remove
+#include <fstream> // std::ifstream
 #include <iostream>
+#include <sstream> // std::ostringstream
+#include <type_traits> // std::is_copy_constructible_v
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -19,6 +24,14 @@
 #include "field/GameField.h"
 #include "game/GameFacade.h"
 #include "game/GameMediator.h"
+#include "logging/ConsoleLogger.h"
+#include "logging/CsvFormatter.h"
+#include "logging/FileLogger.h"
+#include "logging/JsonFormatter.h"
+#include "logging/LogFactory.h"
+#include "logging/LoggingProxy.h"
+#include "logging/NullLogger.h"
+#include "logging/TextFormatter.h"
 #include "neutral/Altar.h"
 #include "neutral/EnergySource.h"
 #include "neutral/Trap.h"
@@ -28,6 +41,8 @@
 #include "terrain/Swamp.h"
 #include "terrain/TerrainMap.h"
 #include "terrain/TerrainProxy.h"
+#include "ui/Console.h" // OutputCapture
+#include "util/ToString.h"
 #include "units/Archer/Bowman.h"
 #include "units/Archer/Crossbowman.h"
 #include "units/Cavalry/Lightcavalry.h"
@@ -47,6 +62,7 @@ public:
             case UnitEventType::Created: ++created; break;
             case UnitEventType::Damaged: ++damaged; break;
             case UnitEventType::Destroyed: ++destroyed; break;
+            default: break; // ЛР4: Moved / Attacked / Healed этот наблюдатель не считает
         }
     }
 };
@@ -60,6 +76,10 @@ public:
     std::string name() const override { return "Сломанная"; }
     char symbol() const override { return '?'; }
 };
+
+// ЛР4: журнал для тестов ЛР2–ЛР3 — молчит, чтобы не засорять вывод
+// объявлен на уровне файла: живёт дольше любого мира, который на него ссылается
+NullLogger silent;
 
 const std::vector<std::string> kTestLayout = {
     "....",
@@ -267,7 +287,7 @@ void testTerrainRules() {
 
 void testProxyDelegatesAndChecks() {
     Forest forest;
-    TerrainProxy proxy(forest);
+    TerrainProxy proxy(forest, silent);
     Swordsman light(0, 0);
     Tank heavy(0, 0);
 
@@ -284,7 +304,7 @@ void testProxyDelegatesAndChecks() {
 
 void testProxyRejectsBrokenTerrain() {
     BrokenTerrain broken;
-    TerrainProxy proxy(broken);
+    TerrainProxy proxy(broken, silent);
     Swordsman unit(0, 0);
 
     bool thrown = false;
@@ -305,7 +325,7 @@ void testProxyRejectsBrokenTerrain() {
 }
 
 void testTerrainMap() {
-    TerrainMap map(kTestLayout);
+    TerrainMap map(kTestLayout, silent);
     assert(map.width() == 4);
     assert(map.height() == 3);
     assert(map.terrainAt(1, 1).symbol() == '^');
@@ -323,7 +343,7 @@ void testTerrainMap() {
 
     bool thrown = false;
     try {
-        TerrainMap bad({"..", "."});
+        TerrainMap bad({"..", "."}, silent);
     } catch (const std::invalid_argument&) {
         thrown = true;
     }
@@ -334,8 +354,8 @@ void testTerrainMap() {
 void testBaseCreateAndRefuse() {
     InfantryFactory infantry;
     GameField field(4, 3, 12);
-    TerrainMap map(kTestLayout);
-    Base base(field, map, 0, 0, 2);
+    TerrainMap map(kTestLayout, silent);
+    Base base(field, map, 0, 0, 2, silent);
 
     assert(base.createUnit(infantry, UnitKind::Light, 1, 0));
     assert(base.unitCount() == 1);
@@ -358,8 +378,8 @@ void testBaseDestroyedFreesLimitOnce() {
     InfantryFactory infantry;
     ArcherFactory archers;
     GameField field(4, 3, 12);
-    TerrainMap map(kTestLayout);
-    Base base(field, map, 0, 0, 2);
+    TerrainMap map(kTestLayout, silent);
+    Base base(field, map, 0, 0, 2, silent);
 
     base.createUnit(archers, UnitKind::Heavy, 1, 0);
     base.createUnit(infantry, UnitKind::Light, 2, 0);
@@ -383,8 +403,8 @@ void testBaseDestroyedFreesLimitOnce() {
 // ===================== Strategy и нейтральные объекты =====================
 void testAltarDependsOnCategory() {
     GameField field(4, 3, 12);
-    TerrainMap map(kTestLayout);
-    Base base(field, map, 0, 0, 5);
+    TerrainMap map(kTestLayout, silent);
+    Base base(field, map, 0, 0, 5, silent);
     Altar altar;
 
     Bowman archer(0, 0);
@@ -406,8 +426,8 @@ void testAltarDependsOnCategory() {
 
 void testOneShotObjects() {
     GameField field(4, 3, 12);
-    TerrainMap map(kTestLayout);
-    Base base(field, map, 0, 0, 5);
+    TerrainMap map(kTestLayout, silent);
+    Base base(field, map, 0, 0, 5, silent);
     TreasureChest chest;
     Trap trap;
     Swordsman unit(0, 0);
@@ -426,8 +446,8 @@ void testOneShotObjects() {
 
 void testEnergySourceDoesNotRevive() {
     GameField field(4, 3, 12);
-    TerrainMap map(kTestLayout);
-    Base base(field, map, 0, 0, 5);
+    TerrainMap map(kTestLayout, silent);
+    Base base(field, map, 0, 0, 5, silent);
     EnergySource source;
     Swordsman unit(0, 0);
 
@@ -445,7 +465,7 @@ void testEnergySourceDoesNotRevive() {
 void testMoveRefusalKeepsPosition() {
     InfantryFactory infantry;
     CavalryFactory cavalry;
-    GameMediator world(kTestLayout, 0, 0, 5);
+    GameMediator world(kTestLayout, 0, 0, 5, silent);
     world.spawnUnit(infantry, UnitKind::Heavy, 0, 1); // Tank, скорость 1
     world.spawnUnit(cavalry, UnitKind::Light, 3, 0);  // Lightcavalry, скорость 4
 
@@ -470,7 +490,7 @@ void testMoveRefusalKeepsPosition() {
 
 void testMoveSpeedFromSwamp() {
     CavalryFactory cavalry;
-    GameMediator world(kTestLayout, 0, 0, 5);
+    GameMediator world(kTestLayout, 0, 0, 5, silent);
     world.spawnUnit(cavalry, UnitKind::Light, 2, 1); // Lightcavalry в болоте
 
     // из болота скорость 4 * 0.5 = 2; до (0,2) расстояние 3 — отказ, позиция прежняя
@@ -486,7 +506,7 @@ void testMoveSpeedFromSwamp() {
 void testAttackKillsAndCleansUp() {
     InfantryFactory infantry;
     ArcherFactory archers;
-    GameMediator world(kTestLayout, 0, 0, 5);
+    GameMediator world(kTestLayout, 0, 0, 5, silent);
     world.spawnUnit(archers, UnitKind::Heavy, 1, 0);  // Crossbowman, атака 50
     world.spawnUnit(infantry, UnitKind::Light, 2, 0); // Swordsman, hp 100
 
@@ -535,7 +555,7 @@ void testBuildingStock() {
 }
 
 void testBuildRefusalsChangeNothing() {
-    GameMediator world(kLab3Layout, 0, 0, 5);
+    GameMediator world(kLab3Layout, 0, 0, 5, silent);
     const Base& base = world.base();
     assert(world.createUnit(UnitType::Swordsman, {1, 0}).ok());
     int before = base.resources();
@@ -560,7 +580,7 @@ void testBuildRefusalsChangeNothing() {
 }
 
 void testBuildNotEnoughResources() {
-    GameMediator world(kLab3Layout, 0, 0, 5);
+    GameMediator world(kLab3Layout, 0, 0, 5, silent);
     const Base& base = world.base();
     int cost = buildingInfo(BuildingType::Stable).cost;
     int built = 0;
@@ -576,7 +596,7 @@ void testBuildNotEnoughResources() {
 }
 
 void testDistributeKeepsTotal() {
-    GameMediator world(kLab3Layout, 0, 0, 5);
+    GameMediator world(kLab3Layout, 0, 0, 5, silent);
     const Base& base = world.base();
     assert(world.buildBuilding(BuildingType::Barracks, {3, 0}).ok());
     int total = base.totalResources();
@@ -595,7 +615,7 @@ void testDistributeKeepsTotal() {
 }
 
 void testResearchOnceForAllUnits() {
-    GameMediator world(kLab3Layout, 0, 0, 5);
+    GameMediator world(kLab3Layout, 0, 0, 5, silent);
     const Base& base = world.base();
     const TechnologyInfo& tech = technologyInfo(Technology::AttackUpgrade);
     assert(world.createUnit(UnitType::Swordsman, {1, 0}).ok());
@@ -625,7 +645,7 @@ void testResearchOnceForAllUnits() {
 }
 
 void testProduceUsesBuildingStock() {
-    GameMediator world(kLab3Layout, 0, 0, 5);
+    GameMediator world(kLab3Layout, 0, 0, 5, silent);
     const Base& base = world.base();
     assert(world.buildBuilding(BuildingType::Barracks, {1, 0}).ok());
 
@@ -645,7 +665,7 @@ void testProduceUsesBuildingStock() {
 }
 
 void testProduceNoFreeCell() {
-    GameMediator world(kLab3Layout, 0, 0, 5);
+    GameMediator world(kLab3Layout, 0, 0, 5, silent);
     const Base& base = world.base();
     // у казармы в (1,0) соседи: база (0,0), юниты в (2,0) и (1,1), (1,-1) — за краем
     assert(world.buildBuilding(BuildingType::Barracks, {1, 0}).ok());
@@ -656,7 +676,7 @@ void testProduceNoFreeCell() {
 }
 
 void testCollectOnceOnlyResources() {
-    GameMediator world(kLab3Layout, 0, 0, 5);
+    GameMediator world(kLab3Layout, 0, 0, 5, silent);
     const Base& base = world.base();
     std::unique_ptr<NeutralObject> chest = std::make_unique<TreasureChest>();
     std::unique_ptr<NeutralObject> trap = std::make_unique<Trap>();
@@ -684,7 +704,7 @@ void testCollectOnceOnlyResources() {
 }
 
 void testHealNotAboveMax() {
-    GameMediator world(kLab3Layout, 0, 0, 5);
+    GameMediator world(kLab3Layout, 0, 0, 5, silent);
     assert(world.createUnit(UnitType::Crossbowman, {1, 0}).ok());
     assert(world.createUnit(UnitType::Swordsman, {2, 0}).ok());
     int healer = world.unitAt(1, 0)->id();
@@ -796,6 +816,322 @@ void testHelpBuiltFromChain() {
     }
 }
 
+// ===================== ЛР4: журнал =====================
+// фиксированное время — чтобы сравнивать вывод форматтеров с точной строкой
+const std::string kTime = "2025-05-08T14:23:01";
+
+// приёмник для тестов прокси: запоминает записи и сообщает о своём удалении
+class SpyLogger : public ILogger {
+private:
+    std::vector<std::string>& records_;
+    bool* destroyed_;
+
+public:
+    SpyLogger(std::vector<std::string>& records, bool* destroyed) : records_(records), destroyed_(destroyed) {}
+    ~SpyLogger() override {
+        if (destroyed_) {
+            *destroyed_ = true;
+        }
+    }
+    void log(const LogEvent& event) override { records_.push_back(event.source() + ":" + event.message()); }
+    void setFormatter(std::shared_ptr<const ILogFormatter>) override {}
+};
+
+// приёмник, у которого «сломался диск»: любая запись — исключение
+class BrokenLogger : public ILogger {
+public:
+    void log(const LogEvent&) override { throw std::runtime_error("диск полон"); }
+    void setFormatter(std::shared_ptr<const ILogFormatter>) override {}
+};
+
+std::vector<std::string> fileLines(const std::string& fileName) {
+    std::vector<std::string> lines;
+    std::ifstream file(fileName);
+    std::string line;
+    while (std::getline(file, line)) {
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+void testLogEvent() {
+    LogEvent event(kTime, LogLevel::Alert, "COMBAT", "boom");
+    assert(event.timestamp() == kTime && event.level() == LogLevel::Alert);
+    assert(event.source() == "COMBAT" && event.message() == "boom");
+
+    // текущее время: ровно ISO-шаблон ГГГГ-ММ-ДДTЧЧ:ММ:СС
+    std::string now = LogEvent::getCurrentTimestamp();
+    assert(now.size() == 19 && now[4] == '-' && now[7] == '-' && now[10] == 'T' && now[13] == ':' && now[16] == ':');
+
+    bool thrown = false;
+    try {
+        LogEvent(LogLevel::Info, "", "без источника");
+    } catch (const std::invalid_argument&) {
+        thrown = true;
+    }
+    assert(thrown);
+}
+
+void testTextFormatter() {
+    TextFormatter text;
+    assert(text.format(LogEvent(kTime, LogLevel::Info, "USER", "move unit 1 to 5,5"))
+           == "[2025-05-08 14:23:01] [INFO] [USER] move unit 1 to 5,5");
+    // одна запись — одна строка
+    assert(text.format(LogEvent(kTime, LogLevel::Warning, "BASE", "a\nb")) == "[2025-05-08 14:23:01] [WARNING] [BASE] a b");
+}
+
+void testJsonFormatter() {
+    JsonFormatter json;
+    assert(json.format(LogEvent(kTime, LogLevel::Info, "USER", "build barracks"))
+           == "{\"timestamp\":\"2025-05-08T14:23:01\",\"level\":\"INFO\",\"source\":\"USER\",\"message\":\"build barracks\"}");
+    // экранирование: кавычка, обратный слеш, перевод строки, табуляция, управляющий символ
+    std::string escaped = json.format(LogEvent(kTime, LogLevel::Info, "UNIT:\"X\"", "a\\b\n\tc\x01"));
+    assert(escaped.find("\"source\":\"UNIT:\\\"X\\\"\"") != std::string::npos);
+    assert(escaped.find("\"message\":\"a\\\\b\\n\\tc\\u0001\"") != std::string::npos);
+    // кириллица остаётся как есть (UTF-8)
+    assert(json.format(LogEvent(kTime, LogLevel::Info, "BASE", "построено")).find("построено") != std::string::npos);
+}
+
+void testCsvFormatter() {
+    CsvFormatter csv;
+    assert(csv.format(LogEvent(kTime, LogLevel::Info, "USER", "move unit 1 to 5,5"))
+           == "2025-05-08 14:23:01;INFO;USER;move unit 1 to 5,5");
+    // ';' и переводы строк внутри полей не ломают запись: ровно 3 разделителя, одна строка
+    std::string line = csv.format(LogEvent(kTime, LogLevel::Alert, "A;B", "x;y\nz"));
+    assert(line == "2025-05-08 14:23:01;ALERT;A B;x y z");
+    assert(std::count(line.begin(), line.end(), ';') == 3);
+}
+
+void testFactories() {
+    LogEvent event(kTime, LogLevel::Info, "USER", "stats");
+    assert(createFormatter("text")->format(event) == TextFormatter().format(event));
+    assert(createFormatter("json")->format(event) == JsonFormatter().format(event));
+    assert(createFormatter("csv")->format(event) == CsvFormatter().format(event));
+
+    std::shared_ptr<const ILogFormatter> text = createFormatter("text");
+    for (const char* bad : {"xml", ""}) {
+        bool thrown = false;
+        try {
+            createFormatter(bad);
+        } catch (const std::invalid_argument&) {
+            thrown = true;
+        }
+        assert(thrown);
+    }
+    // file без имени, console с именем, неизвестный тип — неверные аргументы
+    const std::vector<std::pair<std::string, std::string>> invalid = {{"file", ""}, {"console", "x.log"}, {"radio", ""}};
+    for (const auto& [type, name] : invalid) {
+        bool thrown = false;
+        try {
+            createLogger(type, name, text);
+        } catch (const std::invalid_argument&) {
+            thrown = true;
+        }
+        assert(thrown);
+    }
+}
+
+void testConsoleLogger() {
+    std::ostringstream out;
+    ConsoleLogger console(createFormatter("csv"), out);
+    console.log(LogEvent(kTime, LogLevel::Info, "USER", "stats"));
+    console.setFormatter(createFormatter("text"));
+    console.log(LogEvent(kTime, LogLevel::Info, "USER", "help"));
+    assert(out.str() == "2025-05-08 14:23:01;INFO;USER;stats\n[2025-05-08 14:23:01] [INFO] [USER] help\n");
+}
+
+void testFileLoggerRaii() {
+    // владелец открытого файла не копируется — передаётся как зависимость (unique_ptr / ссылка)
+    static_assert(!std::is_copy_constructible_v<FileLogger>);
+    static_assert(!std::is_copy_assignable_v<FileLogger>);
+    static_assert(!std::is_copy_constructible_v<LoggingProxy>);
+
+    const std::string name = "test_lab4_raii.log";
+    std::remove(name.c_str());
+
+    // успех: файл закрывается на выходе из блока, записи на диске
+    {
+        FileLogger file(name, createFormatter("text"));
+        file.log(LogEvent(kTime, LogLevel::Info, "USER", "first"));
+    }
+    assert(fileLines(name).size() == 1);
+
+    // исключение: стек раскручивается, деструктор всё равно закрывает файл; дозапись не стирает старое
+    try {
+        FileLogger file(name, createFormatter("text"));
+        file.log(LogEvent(kTime, LogLevel::Info, "USER", "second"));
+        throw std::runtime_error("ошибка посреди работы");
+    } catch (const std::runtime_error&) {
+    }
+    std::vector<std::string> lines = fileLines(name);
+    assert(lines.size() == 2 && lines[1] == "[2025-05-08 14:23:01] [INFO] [USER] second");
+    std::remove(name.c_str());
+
+    // файл не открылся — объекта нет, исключение
+    bool thrown = false;
+    try {
+        FileLogger broken("no_such_dir/x/y.log", createFormatter("text"));
+    } catch (const std::runtime_error&) {
+        thrown = true;
+    }
+    assert(thrown);
+}
+
+void testProxySwitchesLoggers() {
+    std::vector<std::string> first;
+    std::vector<std::string> second;
+    bool firstDestroyed = false;
+
+    LoggingProxy proxy(std::make_unique<SpyLogger>(first, &firstDestroyed), createFormatter("text"));
+    proxy.log(LogEvent(LogLevel::Info, "USER", "a"));
+
+    // замена получателя: старый удалён (у FileLogger здесь закрылся бы файл), записи идут новому
+    proxy.setLogger(std::make_unique<SpyLogger>(second, nullptr));
+    assert(firstDestroyed);
+    proxy.log(LogEvent(LogLevel::Info, "USER", "b"));
+    // каждая запись — ровно у одного получателя и ровно один раз
+    assert(first == std::vector<std::string>{"USER:a"});
+    assert(second == std::vector<std::string>{"USER:b"});
+
+    // null: запись принята и выброшена
+    proxy.setLogger(std::make_unique<NullLogger>());
+    proxy.log(LogEvent(LogLevel::Info, "USER", "c"));
+    assert(second.size() == 1);
+
+    // ошибка при смене — прежнее состояние сохраняется
+    proxy.setLogger(std::make_unique<SpyLogger>(second, nullptr));
+    bool thrown = false;
+    try {
+        proxy.setLoggerFromString("file", "no_such_dir/x/y.log");
+    } catch (const std::runtime_error&) {
+        thrown = true;
+    }
+    assert(thrown);
+    proxy.log(LogEvent(LogLevel::Info, "USER", "d"));
+    assert(second.back() == "USER:d");
+}
+
+void testProxyFormatAndFile() {
+    const std::string name = "test_lab4_proxy.json";
+    std::remove(name.c_str());
+    {
+        LoggingProxy proxy(std::make_unique<NullLogger>(), createFormatter("text"));
+        proxy.setLoggerFromString("file", name);
+        proxy.setFormatterFromString("json"); // формат меняется у уже открытого файла
+        proxy.log(LogEvent(kTime, LogLevel::Info, "USER", "build barracks"));
+        proxy.setFormatterFromString("csv");
+        proxy.log(LogEvent(kTime, LogLevel::Info, "BASE", "ok"));
+        proxy.setLoggerFromString("null"); // FileLogger удалён — файл закрыт
+        proxy.log(LogEvent(kTime, LogLevel::Info, "USER", "не в файл"));
+    }
+    std::vector<std::string> lines = fileLines(name);
+    assert(lines.size() == 2);
+    assert(lines[0] == "{\"timestamp\":\"2025-05-08T14:23:01\",\"level\":\"INFO\",\"source\":\"USER\",\"message\":\"build barracks\"}");
+    assert(lines[1] == "2025-05-08 14:23:01;INFO;BASE;ok");
+    std::remove(name.c_str());
+}
+
+void testProxyWriteError() {
+    // запись упала — прокси не роняет игру: переключается на консоль, сообщает ERROR и не теряет запись
+    LoggingProxy proxy(std::make_unique<BrokenLogger>(), createFormatter("text"));
+    std::vector<std::string> lines;
+    {
+        OutputCapture capture;
+        proxy.log(LogEvent(kTime, LogLevel::Info, "USER", "stats"));
+        proxy.log(LogEvent(kTime, LogLevel::Info, "USER", "help"));
+        lines = capture.lines();
+    }
+    assert(lines.size() == 3);
+    assert(lines[0].find("[ERROR] [LOGGER] диск полон") != std::string::npos);
+    assert(lines[1] == "[2025-05-08 14:23:01] [INFO] [USER] stats");
+    assert(lines[2] == "[2025-05-08 14:23:01] [INFO] [USER] help");
+}
+
+void testOutputOperators() {
+    Swordsman unit(0, 0);
+    assert(toString(unit) == "Swordsman (ID=" + std::to_string(unit.id()) + ")");
+
+    GameField field(4, 3, 12);
+    TerrainMap map(kTestLayout, silent);
+    Base base(field, map, 0, 0, 5, silent);
+    assert(toString(base) == "Base (0, 0) hp 500/500, юнитов 0/5, ресурсов 200");
+
+    TreasureChest chest;
+    std::string id = std::to_string(chest.id());
+    assert(toString(chest) == "Сундук (ID=" + id + ")");
+    Swordsman opener(0, 0);
+    chest.interact(opener, base);
+    assert(toString(chest) == "Сундук (ID=" + id + ", использован)");
+}
+
+void testCopyVsReference() {
+    // присваивание объекта C++ копирует его целиком, ссылка — это второе имя того же объекта
+    GameField original(4, 3, 12);
+    original.addUnit(std::make_unique<Swordsman>(1, 1));
+
+    GameField copy(original);  // глубокая копия: у копии свои юниты (clone)
+    GameField& alias = original; // ссылка: тот же объект
+
+    copy.getUnit(1, 1)->takeDamage(30); // меняем вложенный объект копии
+    assert(original.getUnit(1, 1)->health() == 100);
+    assert(copy.getUnit(1, 1)->health() == 70);
+
+    alias.getUnit(1, 1)->takeDamage(10); // меняем через ссылку — меняется оригинал
+    assert(original.getUnit(1, 1)->health() == 90);
+    assert(copy.getUnit(1, 1)->health() == 70);
+
+    // LogEvent — значение: копия независима и не ссылается на источник
+    LogEvent first(kTime, LogLevel::Info, "USER", "a");
+    LogEvent second = first;
+    first = LogEvent(kTime, LogLevel::Alert, "COMBAT", "b");
+    assert(second.source() == "USER" && second.message() == "a");
+}
+
+// мир игры пишет каждое событие в нужную категорию и ровно один раз
+void testGameJournal() {
+    const std::string name = "test_lab4_game.csv";
+    std::remove(name.c_str());
+    {
+        GameFacade game(kLab3Layout, 0, 0, 5);
+        assert(game.processInput("set_logger file " + name).ok());
+        assert(game.processInput("set_format csv").ok());
+        game.placeObject(5, 0, std::make_unique<TreasureChest>());
+
+        assert(game.processInput("create unit swordsman at 3,2").ok());      // USER, BASE
+        assert(game.processInput("create unit crossbowman at 2,2").ok());    // USER, BASE
+        std::string sword = std::to_string(game.world().field().getUnit(3, 2)->id());
+        std::string bow = std::to_string(game.world().field().getUnit(2, 2)->id());
+        assert(game.processInput("move unit " + sword + " to 3,3").ok());    // USER, UNIT
+        for (int i = 0; i < 3; ++i) {                                         // 3x USER, UNIT, COMBAT
+            assert(game.processInput("attack unit " + bow + " target " + sword).ok());
+        }                                                                     // + COMBAT ALERT, BASE
+        assert(game.processInput("create unit swordsman at 4,0").ok());      // USER, BASE
+        std::string worker = std::to_string(game.world().field().getUnit(4, 0)->id());
+        assert(game.processInput("collect unit " + worker + " from "
+                                 + std::to_string(game.world().map().getNeutralObjectAt(5, 0)->id())).ok()); // USER, UNIT
+        assert(game.processInput("move unit " + worker + " to 5,0").ok()); // USER, UNIT, ENV (сундук уже пуст)
+        assert(!game.processInput("fly").ok());                             // USER WARNING
+        assert(game.processInput("set_logger null").ok());                  // не журналируется
+        assert(game.processInput("stats").ok());                            // в null — никуда
+    }
+    std::vector<std::string> lines = fileLines(name);
+    auto count = [&lines](const std::string& text) {
+        return std::count_if(lines.begin(), lines.end(),
+                             [&text](const std::string& line) { return line.find(text) != std::string::npos; });
+    };
+    assert(count(";INFO;USER;") == 9);
+    assert(count(";WARNING;USER;fly") == 1);
+    assert(count(";BASE;создан ") == 3);
+    assert(count(";UNIT:Swordsman;") == 3);           // ход, сбор, ход
+    assert(count(";UNIT:Crossbowman;") == 3);         // три атаки
+    assert(count(";INFO;COMBAT;") == 3);              // три урона
+    assert(count(";ALERT;COMBAT;") == 1);             // гибель — ровно одна запись
+    assert(count(";BASE;место освободилось") == 1);
+    assert(count(";ENV;") >= 1);
+    assert(count("set_logger") == 0 && count("set_format") == 0 && count("stats") == 0);
+    std::remove(name.c_str());
+}
+
 // ===================== main =====================
 int main() {
     testHealthCreate();
@@ -858,6 +1194,27 @@ int main() {
     testStatsChangesNothing();
     testHelpBuiltFromChain();
     std::cout << "ЛР3 Command / Chain of Responsibility / Facade: OK\n";
+
+    testLogEvent();
+    testTextFormatter();
+    testJsonFormatter();
+    testCsvFormatter();
+    testFactories();
+    std::cout << "ЛР4 LogEvent / Adapter (text, json, csv) / фабрики: OK\n";
+
+    testConsoleLogger();
+    testFileLoggerRaii();
+    std::cout << "ЛР4 ConsoleLogger / FileLogger (RAII): OK\n";
+
+    testProxySwitchesLoggers();
+    testProxyFormatAndFile();
+    testProxyWriteError();
+    std::cout << "ЛР4 LoggingProxy: OK\n";
+
+    testOutputOperators();
+    testCopyVsReference();
+    testGameJournal();
+    std::cout << "ЛР4 operator<<, копии и ссылки, журнал игры: OK\n";
 
     std::cout << "\nВсе тесты пройдены\n";
     return 0;

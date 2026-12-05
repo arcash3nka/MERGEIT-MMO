@@ -1,22 +1,22 @@
 #include "logging/LogEvent.h"
 #include <chrono> // std::chrono::system_clock
-#include <ctime> // std::time_t, std::tm, std::strftine
+#include <ctime> // std::time_t, std::tm, std::strftime
 #include <stdexcept>
 #include <utility> // std::move
 
 std::string toString(LogLevel level) {
     switch (level) {
         case LogLevel::Info: {
-            return "Info";
+            return "INFO";
         }
         case LogLevel::Warning: {
-            return "Warning";
+            return "WARNING";
         }
         case LogLevel::Error: {
-            return "Error";
+            return "ERROR";
         }
         case LogLevel::Alert: {
-            return "Alert";
+            return "ALERT";
         }
     }
 

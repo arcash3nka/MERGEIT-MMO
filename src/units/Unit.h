@@ -1,6 +1,5 @@
 #pragma once
-#include <iosfwd> // std::ofstream
-#include <memory> // std::move
+#include <iosfwd> // std::ostream — только объявление, без всего <iostream>
 #include <memory> // std::unique_ptr
 #include <string> // std::string
 #include <vector> // std::vector

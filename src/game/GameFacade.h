@@ -9,6 +9,7 @@
 #include "game/StatsSection.h"
 #include "game/UnitType.h"
 #include "handlers/Handler.h"
+#include "logging/LoggingProxy.h"
 
 class NeutralObject;
 
@@ -16,10 +17,13 @@ class NeutralObject;
 // единая точка входа для всего, что делает игрок
 class GameFacade {
 private:
+    LoggingProxy logger_;
     GameMediator mediator_;
     std::unique_ptr<Handler> chain_; // первое звено, оно же владеет остальными
 
     static std::unique_ptr<Handler> buildChain();
+
+    void logUser(LogLevel level, const std::string& message);
 
 public:
     GameFacade(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits);
@@ -31,6 +35,10 @@ public:
     // ввод игрока: разбор цепочкой и выполнение получившейся команды
     // неизвестная команда и неверные аргументы -> отказ без изменений мира
     ActionResult processInput(const std::string& input);
+
+    // управление журналом командами set_logger / set_format
+    ActionResult setLogger(const std::string& type, const std::string& fileName);
+    ActionResult setFormat(const std::string& type);
 
     // вспомогательные операции
     ActionResult createUnit(UnitType type, Cell cell);

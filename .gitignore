@@ -2,3 +2,8 @@ build/
 *.o
 .DS_Store
 .vscode
+
+# журналы, которые создают программа и тесты (ЛР4)
+game_log.json
+*.log
+test_lab4_*

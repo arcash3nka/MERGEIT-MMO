@@ -282,6 +282,125 @@ bool Base::produceUnit(int buildingId, const UnitFactory& factory, UnitKind kind
     return true;
 }
 
+void Base::applyUpgrades() {
+    for (int id : unitIds_) {
+        Unit* unit = field_.findById(id);
+        if (unit) {
+            unit->setUpgradeBonus(upgradeAttack(), upgradeArmor());
+        }
+    }
+}
+
+bool Base::occupies(int x, int y) const {
+    if (x == x_ && y == y_) {
+        return true;
+    }
+
+    for (const Building& building : buildings_) {
+        if (building.x() == x && building.y() == y) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+Building* Base::editableBuilding(int buildingId) {
+    for (Building& building : buildings_) {
+        if (building.id() == buildingId) {
+            return &building;
+        }
+    }
+
+    return nullptr;
+}
+
+const Building* Base::findBuilding(int buildingId) const {
+    for (const Building& building : buildings_) {
+        if (building.id() == buildingId) {
+            return &building;
+        }
+    }
+    return nullptr;
+}
+
+const std::vector<Building>& Base::buildings() const {
+    return buildings_;
+}
+
+bool Base::isResearched(Technology technology) const {
+    return researched_.count(technology) == 1;
+}
+
+int Base::upgradeAttack() const {
+    int sum = 0;
+    for (Technology technology : researched_) {
+        sum += technologyInfo(technology).attackBonus;
+    }
+
+    return sum;
+}
+
+int Base::upgradeArmor() const {
+    int sum = 0;
+    for (Technology technology : researched_) {
+        sum += technologyInfo(technology).armorBonus;
+    }
+
+    return sum;
+}
+
+int Base::x() const {
+    return x_;
+}
+
+int Base::y() const {
+    return y_;
+}
+
+int Base::unitCount() const {
+    return static_cast<int>(unitIds_.size());
+}
+
+int Base::maxUnits() const {
+    return maxUnits_;
+}
+
+int Base::resources() const {
+    return resources_;
+}
+
+int Base::totalResources() const {
+    int total = resources_;
+    for (const Building& building : buildings_) {
+        total += building.stock();
+    }
+
+    return total;
+}
+
+int Base::health() const {
+    return health_.currentHealth();
+}
+
+int Base::maxHealth() const {
+    return health_.maxHealth();
+}
+
+int Base::defenseLevel() const {
+    return defenseLevel_;
+}
+
+bool Base::hasUnit(int unitId) const {
+    return unitIds_.count(unitId) == 1;
+}
+
+int Base::unitCost() {
+    return kUnitCost;
+}
+
+// ===================== вывод =====================
+// единое строковое представление базы: где стоит, сколько здоровья, юнитов и свободных ресурсов
 std::ostream& operator<<(std::ostream& out, const Base& base) {
     out << "Base (" << base.x() << ", " << base.y() << ") hp " << base.health() << "/" << base.maxHealth()
         << ", юнитов " << base.unitCount() << "/" << base.maxUnits() << ", ресурсов " << base.resources();

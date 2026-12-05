@@ -12,7 +12,7 @@ private:
     ILogger& logger_;
 
 public:
-    explicit TerrainProxy(const Terrain& real, ILogger& logger);
+    TerrainProxy(const Terrain& real, ILogger& logger);
 
     // мёртвый юнит — проход запрещён без обращения к клетке
     bool isPassable(const Unit& unit) const override;
