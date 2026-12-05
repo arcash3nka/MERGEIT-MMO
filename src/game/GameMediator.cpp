@@ -2,10 +2,10 @@
 #include <algorithm> // std::max
 #include <cmath>     // std::floor
 #include <cstdlib>   // std::abs
-#include <iostream>
 #include <stdexcept>
 #include <utility>   // std::move
 #include "neutral/strategies/HealStrategy.h"
+#include "util/ToString.h"
 
 namespace {
     constexpr int kHealAmount = 25; // сколько hp восстанавливает команда heal
@@ -28,20 +28,19 @@ namespace {
         return "(" + std::to_string(cell.x) + ", " + std::to_string(cell.y) + ")";
     }
 
-    std::string unitName(const Unit& unit) {
-        return unit.getType() + " #" + std::to_string(unit.id());
+    std::string unitSource(const Unit& unit) {
+        return "UNIT:" + unit.getType();
     }
 }
 
-GameMediator::GameMediator(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits)
-    : field_(layoutWidth(layout), layoutHeight(layout), layoutWidth(layout) * layoutHeight(layout)),
-      map_(layout),
-      base_(field_, map_, baseX, baseY, baseMaxUnits),
+GameMediator::GameMediator(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits, ILogger& logger)
+    : logger_(logger),
+      field_(layoutWidth(layout), layoutHeight(layout), layoutWidth(layout) * layoutHeight(layout)),
+      map_(layout, logger),
+      base_(field_, map_, baseX, baseY, baseMaxUnits, logger),
       infantryFactory_(),
       archerFactory_(),
       cavalryFactory_() {}
-
-// ===================== ЛР2: действия по координатам =====================
 
 bool GameMediator::spawnUnit(const UnitFactory& factory, UnitKind kind, int x, int y) {
     return base_.createUnit(factory, kind, x, y);
@@ -60,13 +59,15 @@ bool GameMediator::placeObject(int x, int y, std::unique_ptr<NeutralObject> obje
 bool GameMediator::moveUnit(int fromX, int fromY, int toX, int toY) {
     Unit* unit = field_.getUnit(fromX, fromY); // вне поля — std::out_of_range
     if (!unit) {
-        std::cout << "  Ход: в (" << fromX << ", " << fromY << ") нет юнита\n";
+        logger_.log(LogEvent(LogLevel::Warning, "UNIT", "ход: в " + point(Cell{fromX, fromY}) + " нет юнита"));
         return false;
     }
     const Terrain& target = map_.terrainAt(toX, toY); // вне карты — std::out_of_range
+    const std::string source = unitSource(*unit);
 
     if (base_.occupies(toX, toY)) {
-        std::cout << "  Ход: клетка занята базой или зданием\n";
+        logger_.log(LogEvent(LogLevel::Warning, source,
+                             toString(*unit) + ": клетка " + point(Cell{toX, toY}) + " занята базой или зданием"));
         return false;
     }
 
@@ -75,35 +76,37 @@ bool GameMediator::moveUnit(int fromX, int fromY, int toX, int toY) {
     int speed = std::max(1, static_cast<int>(std::floor(unit->speed() * multiplier)));
     int distance = std::abs(toX - fromX) + std::abs(toY - fromY);
     if (distance == 0) {
-        std::cout << "  Ход: юнит уже стоит в этой клетке\n";
+        logger_.log(LogEvent(LogLevel::Warning, source, toString(*unit) + " уже стоит в этой клетке"));
         return false;
     }
     if (distance > speed) {
-        std::cout << "  Ход: " << unit->getType() << " проходит " << speed
-                  << " кл., а до цели " << distance << " — отказ\n";
+        logger_.log(LogEvent(LogLevel::Warning, source,
+                             toString(*unit) + " проходит " + std::to_string(speed) + " кл., а до цели "
+                                 + std::to_string(distance) + " — отказ"));
         return false;
     }
 
     if (!target.isPassable(*unit)) {
-        return false; // прокси уже написал причину
+        return false; // прокси клетки уже записал причину (ENV)
     }
+    // сам ход журналирует UnitLogObserver: Unit::move шлёт событие Moved
     if (!field_.moveUnit(fromX, fromY, toX, toY)) {
-        std::cout << "  Ход: клетка (" << toX << ", " << toY << ") занята\n";
+        logger_.log(LogEvent(LogLevel::Warning, source, "клетка " + point(Cell{toX, toY}) + " занята"));
         return false;
     }
-    std::cout << "  Ход: " << unit->getType() << " (" << fromX << ", " << fromY << ") -> ("
-              << toX << ", " << toY << ")\n";
 
     // объект срабатывает, когда юнит закончил ход на его клетке
     NeutralObject* object = map_.getNeutralObjectAt(toX, toY);
     if (object) {
-        std::cout << "  На клетке: " << object->name() << "\n";
-        // полиморфизм: interact конкретного объекта
+        // представление берём ДО interact: после него сундук уже «использован»
+        std::string objectText = toString(*object);
+        std::string unitText = toString(*unit);
+        // полиморфизм: interact конкретного объекта; его последствия (урон, лечение) журналирует сам юнит
         if (object->interact(*unit, base_)) {
-            std::cout << "  " << object->name() << " -> " << unit->getType() << ": "
-                      << object->effect() << "\n";
+            logger_.log(LogEvent(LogLevel::Info, "ENV",
+                                 objectText + " активирован: " + unitText + " — " + object->effect()));
         } else {
-            std::cout << "  Объект «" << object->name() << "» уже использован — ничего не произошло\n";
+            logger_.log(LogEvent(LogLevel::Warning, "ENV", objectText + " уже использован — ничего не произошло"));
         }
     }
 
@@ -115,18 +118,18 @@ bool GameMediator::attack(int attackerX, int attackerY, int targetX, int targetY
     Unit* attacker = field_.getUnit(attackerX, attackerY);
     Unit* target = field_.getUnit(targetX, targetY);
     if (!attacker || !target) {
-        std::cout << "  Атака: в одной из клеток нет юнита\n";
+        logger_.log(LogEvent(LogLevel::Warning, "COMBAT", "атака: в одной из клеток нет юнита"));
         return false;
     }
 
     int bonus = map_.terrainAt(targetX, targetY).defenseBonus(*target);
-    int before = target->health();
+    // «атакует», «получает урон», «уничтожен» пишет UnitLogObserver по событиям юнитов — здесь не дублируем
     if (!attacker->attack(*target, bonus)) {
-        std::cout << "  Атака отклонена: кто-то мёртв или цель — он сам\n";
+        logger_.log(LogEvent(LogLevel::Warning, "COMBAT",
+                             "атака " + toString(*attacker) + " -> " + toString(*target)
+                                 + " отклонена: кто-то мёртв или цель — он сам"));
         return false;
     }
-    std::cout << "  Атака: " << attacker->getType() << " -> " << target->getType() << ": "
-              << before << " -> " << target->health() << " hp\n";
 
     removeDeadUnits();
     return true;
@@ -141,7 +144,6 @@ void GameMediator::removeDeadUnits() {
         }
     }
     for (int id : dead) {
-        std::cout << "  Убираем погибшего юнита #" << id << " с поля\n";
         base_.removeUnit(id);
     }
 }
@@ -199,7 +201,7 @@ ActionResult GameMediator::createUnit(UnitType type, Cell cell) {
         return ActionResult::failure("юнит не создан");
     }
     const Unit* unit = field_.getUnit(cell.x, cell.y);
-    return ActionResult::success("создан " + unitName(*unit) + " в " + point(cell));
+    return ActionResult::success("создан " + toString(*unit) + " в " + point(cell));
 }
 
 ActionResult GameMediator::moveUnitById(int unitId, Cell to) {
@@ -266,12 +268,15 @@ ActionResult GameMediator::collectResource(int unitId, int objectId) {
     }
 
     int before = base_.resources();
+    std::string objectText = toString(*object); // до interact: после него сундук уже «использован»
     // эффект считает стратегия объекта (ResourceStrategy); повторно сундук не срабатывает
     if (!object->interact(*unit, base_)) {
         return ActionResult::failure("«" + object->name() + "» #" + std::to_string(objectId) + " уже пуст");
     }
-    return ActionResult::success("собрано +" + std::to_string(base_.resources() - before)
-                                 + " ресурсов, у базы " + std::to_string(base_.resources()));
+    int gained = base_.resources() - before;
+    // сбор — действие юнита: одна запись UNIT (ни ENV, ни BASE её не повторяют)
+    logger_.log(LogEvent(LogLevel::Info, unitSource(*unit), toString(*unit) + " собирает ресурсы: " + objectText + ", +" + std::to_string(gained) + ", у базы " + std::to_string(base_.resources())));
+    return ActionResult::success("собрано +" + std::to_string(gained) + " ресурсов, у базы " + std::to_string(base_.resources()));
 }
 
 ActionResult GameMediator::heal(int healerId, int targetId) {
@@ -296,8 +301,7 @@ ActionResult GameMediator::heal(int healerId, int targetId) {
     int before = target->health();
     // та же стратегия, что у источника энергии; максимум hp держит Health
     HealStrategy(kHealAmount).apply(*target, base_);
-    return ActionResult::success(unitName(*healer) + " вылечил " + unitName(*target) + ": "
-                                 + std::to_string(before) + " -> " + std::to_string(target->health()) + " hp");
+    return ActionResult::success(toString(*healer) + " вылечил " + toString(*target) + ": " + std::to_string(before) + " -> " + std::to_string(target->health()) + " hp");
 }
 
 ActionResult GameMediator::buildBuilding(BuildingType type, Cell cell) {
@@ -369,7 +373,7 @@ ActionResult GameMediator::produceUnit(UnitType type, int buildingId, std::optio
                                      + std::to_string(buildingId) + " at x,y)");
     }
     const Unit* unit = field_.getUnit(cell.x, cell.y);
-    return ActionResult::success("произведён " + unitName(*unit) + " в " + point(cell));
+    return ActionResult::success("произведён " + toString(*unit) + " в " + point(cell));
 }
 
 // ===================== чтение =====================

@@ -11,6 +11,7 @@
 #include "game/ActionResult.h"
 #include "game/Cell.h"
 #include "game/UnitType.h"
+#include "logging/ILogger.h"
 #include "terrain/TerrainMap.h"
 
 // используется паттерн "Посредник"
@@ -24,6 +25,7 @@ class GameMediator {
 private:
     // порядок объявления важен: поля создаются сверху вниз, а удаляются снизу вверх
     // base_ удалится первой — пока поле ещё живо, и успеет отписаться от юнитов
+    ILogger& logger_;
     GameField field_;
     TerrainMap map_;
     Base base_;
@@ -44,7 +46,7 @@ private:
 
 public:
     // layout — раскладка ландшафта; размер поля берётся из неё
-    GameMediator(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits);
+        GameMediator(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits, ILogger& logger);
 
     // base_ держит ссылки на field_ и map_: копия указывала бы на чужие объекты
     GameMediator(const GameMediator&) = delete;
