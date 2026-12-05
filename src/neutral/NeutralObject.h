@@ -1,4 +1,5 @@
 #pragma once
+#include <iosfwd>
 #include <memory>
 #include <string>
 #include "neutral/strategies/IInteractionStrategy.h"
@@ -41,3 +42,5 @@ public:
     // что делает текущая стратегия — для вывода
     std::string effect() const;
 };
+
+std::ostream& operator<<(std::ostream& out, const NeutralObject& object);

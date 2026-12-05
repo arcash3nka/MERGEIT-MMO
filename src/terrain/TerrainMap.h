@@ -2,6 +2,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "logging/ILogger.h"
 #include "neutral/NeutralObject.h"
 #include "terrain/Terrain.h"
 #include "terrain/TerrainProxy.h"
@@ -25,7 +26,7 @@ private:
 public:
     // раскладка — строки одинаковой длины: '.' равнина, '^' лес, '~' болото
     // ландшафт задаётся один раз и дальше не меняется
-    explicit TerrainMap(const std::vector<std::string>& layout);
+    TerrainMap(const std::vector<std::string>& layout, ILogger& logger);
 
     int width() const;
     int height() const;

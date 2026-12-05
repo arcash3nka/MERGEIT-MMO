@@ -1,5 +1,6 @@
 #pragma once
 #include "terrain/Terrain.h"
+#include "logging/ILogger.h"
 
 // заместитель клетки
 // тот же контракт, что у Terrain, поэтому клиент не отличает прокси от настоящей клетки
@@ -8,9 +9,10 @@ class TerrainProxy : public Terrain {
 private:
     // настоящая клетка; ссылка, а не владение: клеткой владеет TerrainMap
     const Terrain& real_;
+    ILogger& logger_;
 
 public:
-    explicit TerrainProxy(const Terrain& real);
+    explicit TerrainProxy(const Terrain& real, ILogger& logger);
 
     // мёртвый юнит — проход запрещён без обращения к клетке
     bool isPassable(const Unit& unit) const override;

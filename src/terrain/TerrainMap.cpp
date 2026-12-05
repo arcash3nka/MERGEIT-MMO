@@ -5,7 +5,7 @@
 #include "terrain/Plain.h"
 #include "terrain/Swamp.h"
 
-TerrainMap::TerrainMap(const std::vector<std::string>& layout)
+TerrainMap::TerrainMap(const std::vector<std::string>& layout, ILogger& logger)
     : width_(0),
       height_(static_cast<int>(layout.size())),
       terrains_(),
@@ -45,7 +45,7 @@ TerrainMap::TerrainMap(const std::vector<std::string>& layout)
     // reserve: вектор не будет перевыделять память и копировать прокси по ходу заполнения
     proxies_.reserve(terrains_.size());
     for (const std::unique_ptr<Terrain>& terrain : terrains_) {
-        proxies_.emplace_back(*terrain);
+        proxies_.emplace_back(*terrain, logger);
     }
 
     // объектов пока нет: все клетки nullptr

@@ -1,22 +1,24 @@
 #include "terrain/TerrainProxy.h"
-#include <iostream>
+#include <sstream>   // std::ostringstream
 #include <stdexcept>
 #include "units/Unit.h"
+#include "util/ToString.h"
 
-TerrainProxy::TerrainProxy(const Terrain& real) : real_(real) {}
+TerrainProxy::TerrainProxy(const Terrain& real, ILogger& logger) : real_(real), logger_(logger) {}
 
 bool TerrainProxy::isPassable(const Unit& unit) const {
     // 1. проверка самого прокси: мёртвый никуда не ходит
     if (!unit.isAlive()) {
-        std::cout << "  [Proxy] " << real_.name() << ": " << unit.getType()
-                  << " мёртв — проход запрещён\n";
+        logger_.log(LogEvent(LogLevel::Warning, "ENV",
+                             real_.name() + ": " + toString(unit) + " мёртв — проход запрещён"));
         return false;
     }
 
     // 2. расчёт делает настоящая клетка (виртуальный вызов: Plain / Forest / Swamp)
     bool passable = real_.isPassable(unit);
-    std::cout << "  [Proxy] " << real_.name() << ": " << unit.getType()
-              << (passable ? " — проход разрешён\n" : " — проход запрещён\n");
+    if (!passable) {
+        logger_.log(LogEvent(LogLevel::Warning, "ENV", real_.name() + ": проход для " + toString(unit) + " запрещён"));
+    }
     return passable;
 }
 
@@ -28,8 +30,11 @@ double TerrainProxy::speedMultiplier(const Unit& unit) const {
         throw std::logic_error("TerrainProxy::speedMultiplier: multiplier must be > 0");
     }
 
-    std::cout << "  [Proxy] " << real_.name() << ": скорость " << unit.getType()
-              << " x" << multiplier << "\n";
+    if (multiplier != 1.0) {
+        std::ostringstream text;
+        text << real_.name() << ": скорость " << unit << " x" << multiplier;
+        logger_.log(LogEvent(LogLevel::Info, "ENV", text.str()));
+    }
     return multiplier;
 }
 
@@ -43,12 +48,14 @@ int TerrainProxy::defenseBonus(const Unit& unit) const {
         throw std::logic_error("TerrainProxy::defenseBonus: bonus must be >= 0");
     }
 
-    std::cout << "  [Proxy] " << real_.name() << ": защита " << unit.getType()
-              << " +" << bonus << "\n";
+    if (bonus > 0) {
+        logger_.log(LogEvent(LogLevel::Info, "ENV",
+                             real_.name() + ": защита " + toString(unit) + " +" + std::to_string(bonus)));
+    }
     return bonus;
 }
 
-// имя и символ нужны для вывода карты — их не проверяем и не логируем
+// имя и символ нужны для вывода карты — их не проверяем и не журналируем
 std::string TerrainProxy::name() const {
     return real_.name();
 }

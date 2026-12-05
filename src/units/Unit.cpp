@@ -1,5 +1,6 @@
 #include "units/Unit.h"
 #include <algorithm> // std::find, std::remove
+#include <ostream>
 #include <stdexcept>
 
 int Unit::nextId_ = 1;
@@ -53,11 +54,11 @@ void Unit::takeDamage(int damage) {
 
     int before = health_.currentHealth();
     health_.decrease(damage);
-    notify(UnitEvent(UnitEventType::Damaged, id_, before - health_.currentHealth()));
+    notify(UnitEvent(UnitEventType::Damaged, *this, before - health_.currentHealth()));
 
     // переход «жив -> мёртв» случается только здесь и только один раз
     if (!isAlive()) {
-        notify(UnitEvent(UnitEventType::Destroyed, id_));
+        notify(UnitEvent(UnitEventType::Destroyed, *this));
     }
 }
 
@@ -65,7 +66,13 @@ bool Unit::heal(int amount) {
     if (!isAlive()) {
         return false;
     }
+    int before = health_.currentHealth();
     health_.increase(amount);
+    // событие — только если здоровье правда выросло: «вылечил полностью здорового» не журналируем
+    int healed = health_.currentHealth() - before;
+    if (healed > 0) {
+        notify(UnitEvent(UnitEventType::Healed, *this, healed));
+    }
     return true;
 }
 
@@ -86,6 +93,7 @@ bool Unit::attack(Unit& target, int targetBonus) {
     // здесь только собираем итоговые значения: атака с баффом, броня цели с баффом и бонусом клетки
     Armor targetArmor(target.armor() + targetBonus);
     int damage = Attack(attackPower()).calculateDamage(targetArmor);
+    notify(UnitEvent(UnitEventType::Attacked, *this, damage, &target));
     target.takeDamage(damage);
 
     return true;
@@ -98,6 +106,7 @@ void Unit::move(int newX, int newY) {
 
     x_ = newX;
     y_ = newY;
+    notify(UnitEvent(UnitEventType::Moved, *this));
 }
 
 void Unit::setAttackBonus(int bonus) {
@@ -216,4 +225,9 @@ void Unit::notify(const UnitEvent& event) {
     for (IObserver* observer : copy) {
         observer->onUnitEvent(event); // виртуальный вызов: конкретный наблюдатель решает сам
     }
+}
+
+std::ostream& operator<<(std::ostream& out, const Unit& unit) {
+    out << unit.getType() << " (ID=" << unit.id() << ")";
+    return out;
 }

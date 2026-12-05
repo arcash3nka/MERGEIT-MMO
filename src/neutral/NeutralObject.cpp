@@ -1,4 +1,5 @@
 #include "neutral/NeutralObject.h"
+#include <ostream>
 #include <utility> // std::move
 
 int NeutralObject::nextId_ = 1;
@@ -23,4 +24,9 @@ bool NeutralObject::givesResources() const {
 
 int NeutralObject::id() const {
     return id_;
+}
+
+std::ostream& operator<<(std::ostream& out, const NeutralObject& object) {
+    out << object.name() << " (ID=" << object.id() << (object.isActive() ? "" : ", использован") << ")";
+    return out;
 }

@@ -1,4 +1,6 @@
 #pragma once
+#include <iosfwd> // std::ofstream
+#include <memory> // std::move
 #include <memory> // std::unique_ptr
 #include <string> // std::string
 #include <vector> // std::vector
@@ -121,3 +123,5 @@ public:
     void unsubscribe(IObserver* observer) override; // отписка
     void notify(const UnitEvent& event) override; // уведомление подписчикам
 };
+
+std::ostream& operator<<(std::ostream& out, const Unit& unit);
