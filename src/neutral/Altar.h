@@ -19,4 +19,6 @@ public:
     std::string name() const override;
     char symbol() const override;
     bool isActive() const override;
+    NeutralObjectType objectType() const override;
+    int power() const override; // у алтаря силы нет: бонус зависит от категории юнита и задан в Altar.cpp
 };

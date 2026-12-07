@@ -52,3 +52,11 @@ char Altar::symbol() const {
 bool Altar::isActive() const {
     return true;
 }
+
+NeutralObjectType Altar::objectType() const {
+    return NeutralObjectType::Altar;
+}
+
+int Altar::power() const {
+    return 0;
+}

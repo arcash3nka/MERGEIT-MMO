@@ -3,8 +3,8 @@
 #include "neutral/strategies/DamageStrategy.h"
 #include "units/Unit.h"
 
-Trap::Trap(int damage)
-    : NeutralObject(std::make_unique<DamageStrategy>(damage)), triggered_(false) {}
+Trap::Trap(int damage, bool triggered)
+    : NeutralObject(std::make_unique<DamageStrategy>(damage)), damage_(damage), triggered_(triggered) {}
 
 bool Trap::interact(Unit& unit, Base& base) {
     // повторно не срабатывает: эффект применяется ровно один раз
@@ -27,4 +27,13 @@ char Trap::symbol() const {
 
 bool Trap::isActive() const {
     return !triggered_;
+}
+
+
+NeutralObjectType Trap::objectType() const {
+    return NeutralObjectType::Trap;
+}
+
+int Trap::power() const {
+    return damage_;
 }

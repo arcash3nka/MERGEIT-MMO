@@ -5,6 +5,7 @@
 #include <string>
 #include <utility> // std::move
 #include "field/GameField.h"
+#include "save/SaveError.h"
 #include "terrain/TerrainMap.h"
 #include "util/ToString.h"
 
@@ -39,6 +40,69 @@ Base::Base(GameField& field, const TerrainMap& map, int x, int y, int maxUnits, 
     }
     if (maxUnits <= 0) {
         throw std::invalid_argument("Base::Base: maxUnits <= 0");
+    }
+}
+
+Base::Base(GameField& field, const TerrainMap& map, const BaseData& data, const std::vector<Technology>& researched, ILogger& logger)
+    : x_(data.x),
+      y_(data.y),
+      health_(kHealth),
+      defenseLevel_(data.defenseLevel),
+      resources_(data.resources),
+      maxUnits_(data.maxUnits),
+      unitIds_(),
+      buildings_(),
+      nextBuildingId_(data.nextBuildingId),
+      researched_(),
+      field_(field),
+      map_(map),
+      logger_(logger),
+      unitLog_(logger) {
+    // лямбда: одна проверка «внутри карты» для базы и всех зданий
+    auto inside = [&field](int x, int y) {
+        return x >= 0 && y >= 0 && x < field.width() && y < field.height();
+    };
+    if (!inside(x_, y_)) {
+        throw SaveError("база " + point(x_, y_) + " вне карты");
+    }
+    if (maxUnits_ <= 0) {
+        throw SaveError("лимит юнитов базы должен быть больше 0");
+    }
+    if (data.health <= 0 || data.health > kHealth) {
+        throw SaveError("здоровье базы " + std::to_string(data.health) + " вне диапазона [1, "
+                        + std::to_string(kHealth) + "]");
+    }
+    if (resources_ < 0 || defenseLevel_ < 0) {
+        throw SaveError("ресурсы и защита базы не могут быть отрицательными");
+    }
+    health_.decrease(kHealth - data.health); // hp — только через Health: его инвариант держит он сам
+
+    for (const BuildingData& building : data.buildings) {
+        const std::string name = "здание #" + std::to_string(building.id);
+        if (!inside(building.x, building.y)) {
+            throw SaveError(name + " " + point(building.x, building.y) + " вне карты");
+        }
+        // occupies видит базу и уже добавленные здания — так ловим здания друг на друге
+        if (occupies(building.x, building.y)) {
+            throw SaveError(name + ": клетка " + point(building.x, building.y) + " уже занята базой или другим зданием");
+        }
+        if (building.id <= 0 || building.id >= nextBuildingId_ || findBuilding(building.id)) {
+            throw SaveError(name + ": неверный или повторный ID");
+        }
+        if (building.stock < 0) {
+            throw SaveError(name + ": отрицательный склад");
+        }
+        buildings_.emplace_back(building.id, building.type, building.x, building.y);
+        if (building.stock > 0) {
+            buildings_.back().deposit(building.stock); // deposit принимает только > 0
+        }
+    }
+
+    for (Technology technology : researched) {
+        // insert в set возвращает пару; .second == false — технология уже была
+        if (!researched_.insert(technology).second) {
+            throw SaveError("технология «" + technologyInfo(technology).name + "» изучена дважды");
+        }
     }
 }
 
@@ -155,6 +219,43 @@ void Base::onUnitEvent(const UnitEvent& event) {
             unit->unsubscribe(this);
         }
     }
+}
+
+// ===================== ЛР5: юнит из снимка =====================
+void Base::restoreUnit(const RestoreKey&, std::unique_ptr<Unit> unit) {
+    if (!unit) {
+        throw std::invalid_argument("Base::restoreUnit: unit is null");
+    }
+    // имя и клетку берём ДО std::move — после него unit пуст
+    const std::string name = toString(*unit);
+    const int x = unit->x();
+    const int y = unit->y();
+
+    // 1. проверки — до любых изменений; на объекте стоять можно: юнит мог закончить там ход
+    if (unitCount() >= maxUnits_) {
+        throw SaveError(name + ": у базы уже " + std::to_string(unitCount()) + " юнитов из "
+                        + std::to_string(maxUnits_));
+    }
+    if (occupies(x, y)) {
+        throw SaveError(name + ": клетка " + point(x, y) + " занята базой или зданием");
+    }
+    const Terrain& cell = map_.terrainAt(x, y); // через прокси: правила те же, что в игре
+    if (!cell.isPassable(*unit)) {
+        throw SaveError(name + " не может стоять на клетке «" + cell.name() + "» " + point(x, y));
+    }
+
+    // 2. поле: если клетка занята, юнит удалится вместе с unique_ptr, а база ещё не изменилась
+    Unit* raw = unit.get();
+    if (!field_.addUnit(std::move(unit))) {
+        throw SaveError(name + ": клетка " + point(x, y) + " занята другим юнитом");
+    }
+
+    // 3. связи — ровно один раз и в том же порядке, что в placeUnit: журнал первым
+    // ни оплаты, ни события Created: загрузка — не игровое действие
+    raw->subscribe(&unitLog_);
+    raw->subscribe(this);
+    unitIds_.insert(raw->id());
+    raw->setUpgradeBonus(upgradeAttack(), upgradeArmor());
 }
 
 void Base::addResources(int amount) {
@@ -393,6 +494,10 @@ int Base::defenseLevel() const {
 
 bool Base::hasUnit(int unitId) const {
     return unitIds_.count(unitId) == 1;
+}
+
+int Base::nextBuildingId() const {
+    return nextBuildingId_;
 }
 
 int Base::unitCost() {

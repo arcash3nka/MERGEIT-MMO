@@ -12,6 +12,8 @@
 #include "game/Cell.h"
 #include "game/UnitType.h"
 #include "logging/ILogger.h"
+#include "save/GameMemento.h"
+#include "save/RestoreKey.h"
 #include "terrain/TerrainMap.h"
 
 // используется паттерн "Посредник"
@@ -35,6 +37,13 @@ private:
     ArcherFactory archerFactory_;
     CavalryFactory cavalryFactory_;
 
+    // сколько успешных действий игрока совершено
+    int turn_;
+
+    // сборка мира из снимка
+    void restoreObject(const RestoreKey& key, const NeutralObjectData& data);
+    void restoreUnit(const RestoreKey& key, const UnitData& data);
+
     void removeDeadUnits();
 
     const UnitFactory& factoryFor(UnitCategory category) const;
@@ -46,7 +55,11 @@ private:
 
 public:
     // layout — раскладка ландшафта; размер поля берётся из неё
-        GameMediator(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits, ILogger& logger);
+    GameMediator(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits, ILogger& logger);
+
+    // мир из снимка
+    // любое противоречие -> SaveError
+    GameMediator(const GameMemento& memento, ILogger& logger);
 
     // base_ держит ссылки на field_ и map_: копия указывала бы на чужие объекты
     GameMediator(const GameMediator&) = delete;
@@ -81,4 +94,8 @@ public:
     const TerrainMap& map() const;
     const Base& base() const;
     Unit* unitAt(int x, int y); // nullptr — клетка пуста
+
+    GameMemento createMemento() const; // команда снимка всего мира
+    int turn() const;
+    void endTurn(); // засчитать ход: вызывает фасад после успешного действия
 };

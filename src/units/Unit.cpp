@@ -132,6 +132,39 @@ void Unit::setUpgradeBonus(int attack, int armor) {
     upgradeArmor_ = armor;
 }
 
+void Unit::restore(const RestoreKey&, int id, int health) {
+    if (id <= 0) {
+        throw std::invalid_argument("Unit::restore: id <= 0");
+    }
+    if (health <= 0 || health > health_.maxHealth()) {
+        throw std::invalid_argument("Unit::restore: health out of range");
+    }
+    // на поле юнита подписывают сразу: подписчики есть — значит, юнит уже живёт в мире, и менять ID поздно
+    if (!observers_.empty()) {
+        throw std::logic_error("Unit::restore: unit already has observers");
+    }
+
+    if (id_ + 1 == nextId_) {
+        nextId_ = id_;
+    }
+    id_ = id;
+
+    health_ = Health(health_.maxHealth());
+    health_.decrease(health_.maxHealth() - health);
+
+    reserveIds(id + 1);
+}
+
+int Unit::nextId() {
+    return nextId_;
+}
+
+void Unit::reserveIds(int next) {
+    if (next > nextId_) {
+        nextId_ = next;
+    }
+}
+
 bool Unit::isAlive() const {
     return !health_.isZero();
 }

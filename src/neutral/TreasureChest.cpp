@@ -3,8 +3,8 @@
 #include "neutral/strategies/ResourceStrategy.h"
 #include "units/Unit.h"
 
-TreasureChest::TreasureChest(int resources)
-    : NeutralObject(std::make_unique<ResourceStrategy>(resources)), opened_(false) {}
+TreasureChest::TreasureChest(int resources, bool opened)
+    : NeutralObject(std::make_unique<ResourceStrategy>(resources)), resources_(resources), opened_(opened) {}
 
 bool TreasureChest::interact(Unit& unit, Base& base) {
     // повторно не срабатывает: эффект применяется ровно один раз
@@ -31,4 +31,13 @@ bool TreasureChest::isActive() const {
 
 bool TreasureChest::givesResources() const {
     return true;
+}
+
+
+NeutralObjectType TreasureChest::objectType() const {
+    return NeutralObjectType::TreasureChest;
+}
+
+int TreasureChest::power() const {
+    return resources_;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <iosfwd>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -11,6 +12,8 @@
 #include "logging/ILogger.h"
 #include "logging/UnitLogObserver.h"
 #include "observer/IObserver.h"
+#include "save/GameData.h"
+#include "save/RestoreKey.h"
 
 class GameField;
 class TerrainMap;
@@ -67,6 +70,10 @@ private:
 public:
     Base(GameField& field, const TerrainMap& map, int x, int y, int maxUnits, ILogger& logger);
 
+    // база из снимка: ресурсы, здания со складами, изученные технологии
+    // данные противоречат правилам базы -> SaveError
+    Base(GameField& field, const TerrainMap& map, const BaseData& data, const std::vector<Technology>& researched, ILogger& logger);
+
     // копия базы держала бы те же ссылки и дублировала бы подписки — нельзя
     Base(const Base&) = delete;
     Base& operator=(const Base&) = delete;
@@ -114,6 +121,11 @@ public:
     int maxHealth() const;
     int defenseLevel() const;
     bool hasUnit(int unitId) const;
+    int nextBuildingId() const; // какой ID получит следующее здание — для снимка
+
+    // прием восстановленного юнита (только загрузка мира — RestoreKey)
+    // отказ -> SaveError, при этом база не меняется
+    void restoreUnit(const RestoreKey& key, std::unique_ptr<Unit> unit);
 
     static int unitCost(); // цена одного юнита в ресурсах
 };

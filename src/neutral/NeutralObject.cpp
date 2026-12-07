@@ -22,6 +22,29 @@ bool NeutralObject::givesResources() const {
     return false;
 }
 
+void NeutralObject::restoreId(const RestoreKey&, int id) {
+    if (id <= 0) {
+        throw std::invalid_argument("NeutralObject::restoreId: id <= 0");
+    }
+
+    if (id_ + 1 == nextId_) {
+        nextId_ = id_;
+    }
+    id_ = id;
+
+    reserveIds(id + 1); // следующий объект не получит этот ID
+}
+
+int NeutralObject::nextId() {
+    return nextId_;
+}
+
+void NeutralObject::reserveIds(int next) {
+    if (next > nextId_) {
+        nextId_ = next;
+    }
+}
+
 int NeutralObject::id() const {
     return id_;
 }

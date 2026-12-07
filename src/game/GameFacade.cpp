@@ -7,9 +7,13 @@
 #include "handlers/CommandError.h"
 #include "handlers/InfoHandlers.h"
 #include "handlers/LogHandlers.h"
+#include "handlers/SaveLoadHandlers.h"
 #include "handlers/UnitHandlers.h"
 #include "logging/LogFactory.h"
 #include "neutral/NeutralObject.h"
+#include "save/GameLoader.h"
+#include "save/GameSaver.h"
+#include "save/SaveFormat.h"
 
 namespace {
     // слова команды в нижнем регистре: «Move Unit 1 To 2,3» == «move unit 1 to 2,3»
@@ -61,7 +65,7 @@ namespace {
 
 GameFacade::GameFacade(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits)
     : logger_(createLogger("console", "", createFormatter("text")), createFormatter("text")),
-      mediator_(layout, baseX, baseY, baseMaxUnits, logger_),
+      mediator_(std::make_unique<GameMediator>(layout, baseX, baseY, baseMaxUnits, logger_)),
       chain_(buildChain()) {}
 
 std::unique_ptr<Handler> GameFacade::buildChain() {
@@ -78,7 +82,9 @@ std::unique_ptr<Handler> GameFacade::buildChain() {
         .setNext(std::make_unique<StatsHandler>())
         .setNext(std::make_unique<HelpHandler>())
         .setNext(std::make_unique<SetLoggerHandler>())
-        .setNext(std::make_unique<SetFormatHandler>());
+        .setNext(std::make_unique<SetFormatHandler>())
+        .setNext(std::make_unique<SaveHandler>())   // ЛР5
+        .setNext(std::make_unique<LoadHandler>());  // ЛР5
     return first;
 }
 
@@ -117,6 +123,13 @@ ActionResult GameFacade::processInput(const std::string& input) {
     return result;
 }
 
+ActionResult GameFacade::countTurn(ActionResult result) {
+    if (result.ok()) {
+        mediator_->endTurn();
+    }
+    return result;
+}
+
 // ===================== журнал =====================
 
 ActionResult GameFacade::setLogger(const std::string& type, const std::string& fileName) {
@@ -142,46 +155,99 @@ ActionResult GameFacade::setFormat(const std::string& type) {
 // ===================== прикладные операции: делегирование посреднику =====================
 
 ActionResult GameFacade::createUnit(UnitType type, Cell cell) {
-    return mediator_.createUnit(type, cell);
+    return countTurn(mediator_->createUnit(type, cell));
 }
 
 ActionResult GameFacade::moveUnit(int unitId, Cell to) {
-    return mediator_.moveUnitById(unitId, to);
+    return countTurn(mediator_->moveUnitById(unitId, to));
 }
 
 ActionResult GameFacade::attack(int attackerId, int targetId) {
-    return mediator_.attackById(attackerId, targetId);
+    return countTurn(mediator_->attackById(attackerId, targetId));
 }
 
 ActionResult GameFacade::collectResource(int unitId, int objectId) {
-    return mediator_.collectResource(unitId, objectId);
+    return countTurn(mediator_->collectResource(unitId, objectId));
 }
 
 ActionResult GameFacade::heal(int healerId, int targetId) {
-    return mediator_.heal(healerId, targetId);
+    return countTurn(mediator_->heal(healerId, targetId));
 }
 
 ActionResult GameFacade::buildBuilding(BuildingType type, Cell cell) {
-    return mediator_.buildBuilding(type, cell);
+    return countTurn(mediator_->buildBuilding(type, cell));
 }
 
 ActionResult GameFacade::research(Technology technology) {
-    return mediator_.research(technology);
+    return countTurn(mediator_->research(technology));
 }
 
 ActionResult GameFacade::distributeResources(int buildingId, int amount) {
-    return mediator_.distributeResources(buildingId, amount);
+    return countTurn(mediator_->distributeResources(buildingId, amount));
 }
 
 ActionResult GameFacade::produceUnit(UnitType type, int buildingId, std::optional<Cell> at) {
-    return mediator_.produceUnit(type, buildingId, at);
+    return countTurn(mediator_->produceUnit(type, buildingId, at));
+}
+
+// ===================== ЛР5: снимок, сохранение, загрузка =====================
+
+GameMemento GameFacade::createMemento() const {
+    return mediator_->createMemento();
+}
+
+void GameFacade::restore(const GameMemento& memento) {
+    // 1. новый мир — в стороне; исключение здесь не трогает текущий мир,
+    //    а недособранный мир удаляется сам (unique_ptr + деструкторы полей)
+    std::unique_ptr<GameMediator> fresh = std::make_unique<GameMediator>(memento, logger_);
+    // 2. подмена: перемещение unique_ptr не бросает исключений — замена «всё или ничего»
+    //    старый мир удаляется здесь же: база отписывается от своих юнитов, потом удаляются поле и карта
+    mediator_ = std::move(fresh);
+}
+
+ActionResult GameFacade::saveGame(const std::string& fileName) {
+    try {
+        const GameMemento memento = createMemento();
+        GameSaver::save(memento, fileName);
+        const std::string message = "сохранено в «" + fileName + "»: юнитов "
+                                    + std::to_string(memento.unitsData().size()) + ", ход "
+                                    + std::to_string(memento.gameProgressData().turnNumber) + ", crc32 "
+                                    + SaveFormat::checksumToHex(memento.checksum());
+        logger_.log(LogEvent(LogLevel::Info, "SAVE", message));
+        return ActionResult::success(message);
+    } catch (const std::exception& error) {
+        // граница с файловой системой: любая ошибка — отказ команды, а не падение игры
+        const std::string message = "«" + fileName + "»: " + error.what() + " — сохранение не выполнено";
+        logger_.log(LogEvent(LogLevel::Error, "SAVE", message));
+        return ActionResult::failure(message);
+    }
+}
+
+ActionResult GameFacade::loadGame(const std::string& fileName) {
+    try {
+        // файл -> проверки -> снимок; мир пока не тронут
+        const GameMemento memento = GameLoader::load(fileName);
+        // снимок -> новый мир -> подмена; противоречие -> исключение, мир не тронут
+        restore(memento);
+        const std::string message = "загружено из «" + fileName + "»: юнитов "
+                                    + std::to_string(memento.unitsData().size()) + ", ход "
+                                    + std::to_string(memento.gameProgressData().turnNumber) + ", crc32 "
+                                    + SaveFormat::checksumToHex(memento.checksum());
+        logger_.log(LogEvent(LogLevel::Info, "LOAD", message));
+        return ActionResult::success(message);
+    } catch (const std::exception& error) {
+        // файл недоверенный: что бы ни бросил любой слой — загрузка отменяется, игра продолжается
+        const std::string message = "«" + fileName + "»: " + error.what() + " — загрузка отменена, мир не изменён";
+        logger_.log(LogEvent(LogLevel::Error, "LOAD", message));
+        return ActionResult::failure(message);
+    }
 }
 
 // ===================== запросы =====================
 
 ActionResult GameFacade::getStats(StatsSection section) const {
-    const Base& base = mediator_.base();
-    const TerrainMap& map = mediator_.map();
+    const Base& base = mediator_->base();
+    const TerrainMap& map = mediator_->map();
     std::vector<std::string> lines;
 
     switch (section) {
@@ -190,6 +256,7 @@ ActionResult GameFacade::getStats(StatsSection section) const {
             for (const TechnologyInfo& info : allTechnologies()) {
                 researched += base.isResearched(info.technology) ? 1 : 0;
             }
+            lines.push_back("ход " + std::to_string(mediator_->turn()));
             lines.push_back("база " + point(base.x(), base.y()) + "  hp " + std::to_string(base.health()) + "/"
                             + std::to_string(base.maxHealth()));
             lines.push_back("юнитов " + std::to_string(base.unitCount()) + "/" + std::to_string(base.maxUnits())
@@ -202,7 +269,7 @@ ActionResult GameFacade::getStats(StatsSection section) const {
         }
         case StatsSection::Units: {
             // const-поле: обход через ConstIterator из ЛР1
-            for (const Unit& unit : mediator_.field()) {
+            for (const Unit& unit : mediator_->field()) {
                 lines.push_back(unitLine(unit, map));
             }
             if (lines.empty()) {
@@ -259,9 +326,9 @@ ActionResult GameFacade::getStats(StatsSection section) const {
 }
 
 ActionResult GameFacade::getUnitStats(int unitId) const {
-    for (const Unit& unit : mediator_.field()) {
+    for (const Unit& unit : mediator_->field()) {
         if (unit.id() == unitId) {
-            return ActionResult::success(unitLine(unit, mediator_.map()) + "  категория " + unit.getCategory()
+            return ActionResult::success(unitLine(unit, mediator_->map()) + "  категория " + unit.getCategory()
                                          + "  скорость " + std::to_string(unit.speed()));
         }
     }
@@ -295,9 +362,9 @@ ActionResult GameFacade::help() const {
 }
 
 bool GameFacade::placeObject(int x, int y, std::unique_ptr<NeutralObject> object) {
-    return mediator_.placeObject(x, y, std::move(object));
+    return mediator_->placeObject(x, y, std::move(object));
 }
 
 const GameMediator& GameFacade::world() const {
-    return mediator_;
+    return *mediator_;
 }

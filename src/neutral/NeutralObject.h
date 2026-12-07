@@ -2,7 +2,9 @@
 #include <iosfwd>
 #include <memory>
 #include <string>
+#include "neutral/NeutralObjectType.h"
 #include "neutral/strategies/IInteractionStrategy.h"
+#include "save/RestoreKey.h"
 
 class Unit;
 class Base;
@@ -36,6 +38,20 @@ public:
     virtual char symbol() const = 0;
     virtual bool isActive() const = 0; // можно ли ещё взаимодействовать
     virtual bool givesResources() const; // можно ли собрать с объекты ресурсы
+
+    // вид объекта
+    // чтобы при загрузке создать нужный класс
+    virtual NeutralObjectType objectType() const = 0;
+    // сила эффекта
+    // хранит сам объект
+    virtual int power() const = 0;
+
+    // прежний ID из сохранения
+    // работает только при загрузке мира через RestoreKey
+    void restoreId(const RestoreKey& key, int id);
+    // счетчик ID как у Unit
+    static int nextId();
+    static void reserveIds(int next);
 
     int id() const;
 

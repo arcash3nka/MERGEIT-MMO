@@ -40,7 +40,8 @@ GameMediator::GameMediator(const std::vector<std::string>& layout, int baseX, in
       base_(field_, map_, baseX, baseY, baseMaxUnits, logger),
       infantryFactory_(),
       archerFactory_(),
-      cavalryFactory_() {}
+      cavalryFactory_(),
+      turn_(0) {}
 
 bool GameMediator::spawnUnit(const UnitFactory& factory, UnitKind kind, int x, int y) {
     return base_.createUnit(factory, kind, x, y);

@@ -1,8 +1,9 @@
-// модульные тесты классов ЛР1, ЛР2, ЛР3 и ЛР4
+// модульные тесты классов ЛР1–ЛР5
 // assert: если условие ложно — программа падает и пишет файл и строку проверки
 // поэтому собирать тесты нужно БЕЗ -DNDEBUG, иначе assert отключится
 // строки [INFO] / [WARNING] в выводе — это журнал фасадов из тестов ЛР3, а не ошибки
 #include <algorithm> // std::count, std::count_if
+#include <cstdint> // std::uint32_t
 #include <cassert>
 #include <cstdio>  // std::remove
 #include <fstream> // std::ifstream
@@ -12,6 +13,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility> // std::pair
 #include <vector>
 
 #include "attributes/Health.h"
@@ -24,6 +26,8 @@
 #include "field/GameField.h"
 #include "game/GameFacade.h"
 #include "game/GameMediator.h"
+#include "json/JsonParser.h"
+#include "json/JsonWriter.h"
 #include "logging/ConsoleLogger.h"
 #include "logging/CsvFormatter.h"
 #include "logging/FileLogger.h"
@@ -36,6 +40,13 @@
 #include "neutral/EnergySource.h"
 #include "neutral/Trap.h"
 #include "neutral/TreasureChest.h"
+#include "save/AtomicFileWriter.h"
+#include "save/Crc32.h"
+#include "save/FileValidator.h"
+#include "save/GameSaver.h"
+#include "save/MementoSerializer.h"
+#include "save/SaveError.h"
+#include "save/SaveFormat.h"
 #include "terrain/Forest.h"
 #include "terrain/Plain.h"
 #include "terrain/Swamp.h"
@@ -1132,6 +1143,345 @@ void testGameJournal() {
     std::remove(name.c_str());
 }
 
+// ===================== ЛР5: сохранение и загрузка =====================
+// файлы тестов ЛР5 — test_lab5_*; каждый тест удаляет свои файлы сам
+
+std::string fileBytes(const std::string& fileName) {
+    std::ifstream file(fileName, std::ios::binary);
+    std::ostringstream bytes;
+    bytes << file.rdbuf();
+    return bytes.str();
+}
+
+void writeBytes(const std::string& fileName, const std::string& bytes) {
+    std::ofstream file(fileName, std::ios::binary | std::ios::trunc);
+    file << bytes;
+}
+
+// файл сохранения из произвольного тела — с правильным заголовком и CRC
+std::string saveFileFor(const std::string& body) {
+    return "GAME_SAVE_V1\nversion 1\ncrc32 " + SaveFormat::checksumToHex(crc32(body)) + "\n" + body;
+}
+
+// юнит по ID в мире только для чтения (GameField::findById — не const)
+const Unit* findUnit(const GameFacade& game, int id) {
+    for (const Unit& unit : game.world().field()) {
+        if (unit.id() == id) {
+            return &unit;
+        }
+    }
+    return nullptr;
+}
+
+// мир со всеми пятью категориями: юниты (один ранен и стоит на алтаре), кузница со складом,
+// лес и болото, объекты всех четырёх видов, изученная технология, несколько ходов
+// возвращает {ID мечника, ID арбалетчика}
+std::pair<int, int> prepareLab5World(GameFacade& game) {
+    game.setLogger("null", "");
+    assert(game.placeObject(5, 0, std::make_unique<TreasureChest>()));
+    assert(game.placeObject(5, 3, std::make_unique<Trap>()));
+    assert(game.placeObject(4, 2, std::make_unique<Altar>()));
+    assert(game.placeObject(3, 3, std::make_unique<EnergySource>()));
+    assert(game.processInput("create unit swordsman at 3,2").ok());
+    assert(game.processInput("create unit crossbowman at 2,2").ok());
+    int swordsman = game.world().field().getUnit(3, 2)->id();
+    int crossbowman = game.world().field().getUnit(2, 2)->id();
+    assert(game.processInput("build forge at 4,0").ok());
+    int forge = game.world().base().buildings().front().id();
+    assert(game.processInput("distribute 50 to " + std::to_string(forge)).ok());
+    assert(game.processInput("research armor_upgrade").ok());
+    assert(game.processInput("move unit " + std::to_string(swordsman) + " to 4,2").ok()); // на алтарь
+    assert(game.processInput("attack unit " + std::to_string(crossbowman) + " target "
+                             + std::to_string(swordsman)).ok());
+    return {swordsman, crossbowman};
+}
+
+void testCrc32Reference() {
+    assert(crc32("123456789") == 0xCBF43926u); // эталонный вектор CRC-32/IEEE
+    assert(crc32("") == 0u);
+    assert(SaveFormat::checksumToHex(0x0a1b2c3du) == "0a1b2c3d");
+    assert(SaveFormat::checksumFromHex("0a1b2c3d") == 0x0a1b2c3du);
+    assert(!SaveFormat::checksumFromHex("0A1B2C3D")); // только нижний регистр
+    assert(!SaveFormat::checksumFromHex("0a1b2c3"));  // ровно 8 цифр
+}
+
+void testJsonWriteParse() {
+    JsonValue root = JsonValue::object();
+    root.add("name", "Мечник \"№1\"\n");
+    root.add("hp", 100);
+    root.add("used", false);
+    root.add("empty", nullptr);
+    JsonValue list = JsonValue::array();
+    list.push(1).push(JsonValue::object()); // add / push возвращают сам контейнер — цепочка вызовов
+    root.add("list", list);
+    std::string text = JsonWriter::write(root);
+    assert(JsonParser::parse(text) == root); // круг без потерь, порядок ключей сохранён
+    assert(JsonWriter::write(JsonParser::parse(text)) == text); // и текст тот же
+
+    // недоверенный текст: каждое нарушение — JsonParseError с позицией
+    for (const char* bad : {"{\"a\":1,\"a\":2}", "[1,]", "01", "1.5", "1e3", "99999999999999999999", "1 2", "",
+                            "\"\\x\"", "{\"a\" 1}", "tru"}) {
+        bool thrown = false;
+        try {
+            JsonParser::parse(bad);
+        } catch (const JsonParseError& error) {
+            thrown = error.line() >= 1 && error.column() >= 1;
+        }
+        assert(thrown);
+    }
+    std::string deep(JsonParser::kMaxDepth + 1, '[');
+    bool thrown = false;
+    try {
+        JsonParser::parse(deep);
+    } catch (const JsonParseError&) {
+        thrown = true;
+    }
+    assert(thrown);
+}
+
+// снимок — значение: копия и присваивание независимы, мир после снимка снимок не меняет
+void testMementoIsIndependentValue() {
+    GameFacade game(kLab3Layout, 0, 0, 5);
+    prepareLab5World(game);
+    GameMemento first = game.createMemento();
+    GameMemento copy = first; // копия — отдельные данные
+    std::uint32_t checksum = first.checksum();
+
+    const std::string firstText = MementoSerializer::toText(first);
+    const int crossbowman = game.world().field().getUnit(2, 2)->id();
+    assert(game.processInput("move unit " + std::to_string(crossbowman) + " to 2,3").ok()); // мир меняется
+    GameMemento second = game.createMemento();
+    assert(second.checksum() != checksum);
+    assert(first.checksum() == checksum && MementoSerializer::toText(first) == firstText); // снимок не изменился
+
+    copy = second; // присваивание заменяет данные копии, first не трогает
+    assert(copy.checksum() == second.checksum() && MementoSerializer::toText(first) == firstText);
+    assert(copy.unitsData().back().y == 3 && first.unitsData().back().y == 2);
+}
+
+// круг: мир -> файл -> другой мир; все категории, ID и счётчики совпадают
+void testSaveLoadRoundTrip() {
+    const std::string name = "test_lab5_round.sav";
+    GameFacade game(kLab3Layout, 0, 0, 5);
+    auto [swordsman, crossbowman] = prepareLab5World(game);
+    assert(game.processInput("save " + name).ok());
+    const GameMemento saved = game.createMemento();
+
+    GameFacade other(kLab3Layout, 0, 0, 5);
+    other.setLogger("null", "");
+    assert(other.processInput("load " + name).ok());
+    const GameMemento loaded = other.createMemento();
+    assert(loaded.checksum() == saved.checksum());
+    assert(MementoSerializer::toText(loaded) == MementoSerializer::toText(saved));
+
+    // выборочно — что именно вернулось
+    const Unit* sword = findUnit(other, swordsman);
+    const Unit* cross = findUnit(other, crossbowman);
+    const Unit* original = findUnit(game, swordsman);
+    assert(sword && sword->x() == 4 && sword->y() == 2); // стоит на алтаре — так можно
+    assert(sword->health() == original->health() && sword->health() < sword->maxHealth()); // ранен, как был
+    assert(sword->armorBonus() == original->armorBonus() && sword->attackBonus() == original->attackBonus());
+    assert(cross && cross->upgradeArmor() == 5); // бонус исследования выдан заново
+    assert(other.world().base().isResearched(Technology::ArmorUpgrade));
+    assert(other.world().base().buildings().size() == 1 && other.world().base().buildings().front().stock() == 10);
+    assert(other.world().map().terrainAt(1, 1).symbol() == '^' && other.world().map().terrainAt(2, 1).symbol() == '~');
+    assert(other.world().turn() == game.world().turn());
+
+    // повторное сохранение загруженного — тот же файл байт в байт
+    const std::string again = "test_lab5_again.sav";
+    GameSaver::save(other, again);
+    assert(fileBytes(again) == fileBytes(name));
+
+    // новые юниты не получат уже занятых ID: счётчик не ниже сохранённого
+    assert(Unit::nextId() >= saved.gameProgressData().nextUnitId);
+    std::remove(name.c_str());
+    std::remove(again.c_str());
+}
+
+// любая порча файла -> отказ с причиной; мир не меняется
+void testCorruptedFilesRejected() {
+    const std::string good = "test_lab5_good.sav";
+    const std::string bad = "test_lab5_bad.sav";
+    GameFacade game(kLab3Layout, 0, 0, 5);
+    prepareLab5World(game);
+    assert(game.saveGame(good).ok());
+    assert(FileValidator::validate(good));
+    const std::string bytes = fileBytes(good);
+    const std::size_t body = bytes.find('{');
+
+    std::string flipped = bytes;
+    flipped[body + 20] = static_cast<char>(flipped[body + 20] ^ 0x01);
+    std::string crlf;
+    for (char c : bytes) {
+        crlf += (c == '\n') ? std::string("\r\n") : std::string(1, c);
+    }
+    std::string badData = MementoSerializer::toText(game.createMemento());
+    badData.replace(badData.find("\"maxUnits\": 5"), 13, "\"maxUnits\": 0"); // CRC верный, данные — нет
+
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {flipped, "контрольная сумма не совпадает"},
+        {"GAME_SAVE_V2" + bytes.substr(12), "это не файл сохранения"},
+        {std::string(bytes).replace(bytes.find("version 1"), 9, "version 7"), "версия формата 7 не поддерживается"},
+        {std::string(bytes).replace(bytes.find("crc32 ") + 6, 1, "X"), "8 шестнадцатеричными цифрами"},
+        {bytes.substr(0, body), "нет данных после заголовка"},
+        {bytes.substr(0, 20), "файл оборвался"},
+        {crlf, "CRLF"},
+        {"", "файл оборвался"},
+        {saveFileFor("{\"units\": [}\n"), "JSON, строка 1"},
+        {saveFileFor(badData), "base.maxUnits"},
+    };
+    const std::string before = MementoSerializer::toText(game.createMemento());
+    for (const auto& [content, reason] : cases) {
+        writeBytes(bad, content);
+        ActionResult result = game.loadGame(bad);
+        assert(!result.ok());
+        assert(result.message().find(reason) != std::string::npos);
+        assert(result.message().find("мир не изменён") != std::string::npos);
+        assert(MementoSerializer::toText(game.createMemento()) == before);
+    }
+    assert(!game.loadGame("test_lab5_missing.sav").ok());
+    assert(!FileValidator::validate("test_lab5_missing.sav"));
+    std::remove(good.c_str());
+    std::remove(bad.c_str());
+}
+
+// снимок противоречит правилам мира -> restore отказывает, мир прежний (строгая гарантия)
+void testRestoreIsAtomic() {
+    GameFacade game(kLab3Layout, 0, 0, 5);
+    prepareLab5World(game);
+    const GameMemento good = game.createMemento();
+    const std::string before = MementoSerializer::toText(good);
+
+    std::vector<UnitData> onBase = good.unitsData();
+    onBase.back().x = 0; // последний юнит — на клетку базы: упадёт уже после того, как первые поставлены
+    onBase.back().y = 0;
+    std::vector<UnitData> heavyInForest = good.unitsData();
+    heavyInForest[0].type = UnitType::Tank;
+    heavyInForest[0].x = 1;
+    heavyInForest[0].y = 1;
+    std::vector<NeutralObjectData> onForge = good.neutralObjectsData();
+    onForge[0].x = 4;
+    onForge[0].y = 0;
+
+    const std::vector<GameMemento> broken = {
+        GameMemento(onBase, good.baseData(), good.mapData(), good.neutralObjectsData(), good.gameProgressData()),
+        GameMemento(heavyInForest, good.baseData(), good.mapData(), good.neutralObjectsData(), good.gameProgressData()),
+        GameMemento(good.unitsData(), good.baseData(), good.mapData(), onForge, good.gameProgressData()),
+    };
+    for (const GameMemento& memento : broken) {
+        bool thrown = false;
+        try {
+            game.restore(memento);
+        } catch (const SaveError&) {
+            thrown = true;
+        }
+        assert(thrown);
+        assert(MementoSerializer::toText(game.createMemento()) == before);
+    }
+    // а исправный снимок восстанавливается
+    game.restore(good);
+    assert(MementoSerializer::toText(game.createMemento()) == before);
+}
+
+// после загрузки каждый юнит подписан на журнал и базу ровно один раз
+void testSubscriptionsOnceAfterLoad() {
+    const std::string save = "test_lab5_mid.sav";
+    const std::string log = "test_lab5_log.csv";
+    std::remove(log.c_str());
+    int attacks = 0;
+    {
+        GameFacade game(kLab3Layout, 0, 0, 5);
+        auto [swordsman, crossbowman] = prepareLab5World(game);
+        const std::string attack = "attack unit " + std::to_string(crossbowman) + " target " + std::to_string(swordsman);
+        const int savedHealth = findUnit(game, swordsman)->health();
+        assert(game.saveGame(save).ok());
+        assert(game.processInput(attack).ok());
+        assert(findUnit(game, swordsman)->health() < savedHealth);
+        assert(game.loadGame(save).ok()); // hp как при сохранении
+        assert(game.loadGame(save).ok()); // и ещё раз: подписки не должны копиться
+        assert(findUnit(game, swordsman)->health() == savedHealth);
+
+        assert(game.processInput("set_logger file " + log).ok());
+        assert(game.processInput("set_format csv").ok());
+        const int units = game.world().base().unitCount();
+        while (findUnit(game, swordsman) && attacks < 10) { // бьём до гибели
+            assert(game.processInput(attack).ok());
+            ++attacks;
+        }
+        assert(!findUnit(game, swordsman) && attacks >= 1);
+        assert(game.world().base().unitCount() == units - 1); // лимит освобождён ровно один раз
+        assert(game.processInput("set_logger null").ok());
+    }
+    std::vector<std::string> lines = fileLines(log);
+    auto count = [&lines](const std::string& text) {
+        return static_cast<int>(std::count_if(lines.begin(), lines.end(), [&text](const std::string& line) {
+            return line.find(text) != std::string::npos;
+        }));
+    };
+    // каждая атака и каждый урон записаны ровно один раз, гибель — одна запись ALERT
+    assert(count(";UNIT:Crossbowman;") == attacks);
+    assert(count(";INFO;COMBAT;") == attacks);
+    assert(count(";ALERT;COMBAT;") == 1);
+    assert(count(";BASE;место освободилось") == 1);
+    std::remove(save.c_str());
+    std::remove(log.c_str());
+}
+
+// RAII-запись: без commit старый файл цел, .tmp удалён; commit заменяет целиком
+void testAtomicFileWriter() {
+    const std::string name = "test_lab5_atomic.txt";
+    writeBytes(name, "old");
+    {
+        AtomicFileWriter writer(name);
+        writer.write("new content");
+        // commit не вызван — как будто посреди записи случилось исключение
+    }
+    assert(fileBytes(name) == "old");
+    assert(!std::ifstream(name + ".tmp"));
+    {
+        AtomicFileWriter writer(name);
+        writer.write("new ");
+        writer.write("content");
+        writer.commit();
+    }
+    assert(fileBytes(name) == "new content");
+    assert(!std::ifstream(name + ".tmp"));
+
+    // запись провалилась (нет каталога) — исключение SaveError, следов нет
+    bool thrown = false;
+    try {
+        AtomicFileWriter writer("test_lab5_no_such_dir/file.sav");
+    } catch (const SaveError&) {
+        thrown = true;
+    }
+    assert(thrown);
+    std::remove(name.c_str());
+}
+
+// save / load — звенья цепочки обязанностей ЛР4
+void testSaveLoadCommands() {
+    const std::string name = "test_lab5_cmd.sav";
+    GameFacade game(kLab3Layout, 0, 0, 5);
+    game.setLogger("null", "");
+    assert(!game.processInput("save").ok());              // нет имени файла
+    assert(!game.processInput("load a b").ok());          // лишнее слово
+    assert(game.processInput("create unit swordsman at 3,2").ok());
+    int turn = game.world().turn();
+    assert(game.processInput("save " + name).ok());
+    assert(game.processInput("stats").ok());
+    assert(game.world().turn() == turn); // save и stats — не ходы
+    const int first = game.world().field().getUnit(3, 2)->id();
+    assert(game.processInput("create unit swordsman at 3,3").ok()); // мир ушёл вперёд после save
+    assert(game.processInput("load " + name).ok());
+    assert(game.world().turn() == turn && game.world().base().unitCount() == 1);
+    assert(game.world().field().getUnit(3, 2)->id() == first); // ID прежний
+    assert(game.processInput("create unit bowman at 3,3").ok());
+    assert(game.world().field().getUnit(3, 3)->id() > first); // новый юнит — новый ID
+    std::string help = game.help().message();
+    assert(help.find("save <файл>") != std::string::npos && help.find("load <файл>") != std::string::npos);
+    std::remove(name.c_str());
+}
+
 // ===================== main =====================
 int main() {
     testHealthCreate();
@@ -1215,6 +1565,21 @@ int main() {
     testCopyVsReference();
     testGameJournal();
     std::cout << "ЛР4 operator<<, копии и ссылки, журнал игры: OK\n";
+
+    testCrc32Reference();
+    testJsonWriteParse();
+    std::cout << "ЛР5 CRC-32 / JSON: OK\n";
+
+    testMementoIsIndependentValue();
+    testSaveLoadRoundTrip();
+    testRestoreIsAtomic();
+    testSubscriptionsOnceAfterLoad();
+    std::cout << "ЛР5 Memento: снимок, круг save/load, атомарная замена, подписки: OK\n";
+
+    testCorruptedFilesRejected();
+    testAtomicFileWriter();
+    testSaveLoadCommands();
+    std::cout << "ЛР5 валидация файла, RAII-запись, команды save/load: OK\n";
 
     std::cout << "\nВсе тесты пройдены\n";
     return 0;

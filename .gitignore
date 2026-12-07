@@ -7,3 +7,8 @@ build/
 game_log.json
 *.log
 test_lab4_*
+
+# сохранения игры, их временные файлы и файлы тестов (ЛР5)
+*.sav
+*.sav.tmp
+test_lab5_*

@@ -1,7 +1,8 @@
 #include <algorithm> // std::count_if, std::all_of, std::any_of
-#include <cstdio>    // std::remove — удалить файл журнала перед сценарием
+#include <cstdint>   // std::uint32_t — контрольная сумма снимка
+#include <cstdio>    // std::remove — удалить файл журнала / сохранения перед сценарием
 #include <deque>     // std::deque — журнал: добавляем в конец, старое убираем из начала
-#include <fstream>   // std::ifstream — прочитать файл журнала в сценарии ЛР4
+#include <fstream>   // std::ifstream / std::fstream — файл журнала (ЛР4) и сохранения (ЛР5)
 #include <iostream>
 #include <memory> // std::make_unique, std::unique_ptr
 #include <sstream> // std::istringstream — разбор чисел из введённой строки
@@ -23,6 +24,7 @@
 #include "neutral/NeutralObject.h"
 #include "neutral/Trap.h"
 #include "neutral/TreasureChest.h"
+#include "save/FileValidator.h"
 #include "ui/Console.h"
 #include "ui/ScenarioScreen.h"
 
@@ -115,7 +117,13 @@ namespace {
 17. Гибель юнита (ALERT), отключение журнала (null) и повторное включение
 18. Смена формата на лету: CSV -> текст
 
-Главный экран — игра (ЛР3–ЛР4): слева карта, справа база и подсказка, снизу журнал.
+Сценарии ЛР5 (сохранение и загрузка: Memento + RAII + валидация файла):
+19. Сохранение текущего состояния: save game1.sav
+20. Загрузка в другой мир: load game1.sav, stats units — всё совпадает
+21. Загрузка повреждённого файла: ошибка проверки, мир не изменён
+22. save mid.sav, attack, load mid.sav — продолжение без перезапуска, подписки один раз
+
+Главный экран — игра (ЛР3–ЛР5): слева карта, справа база и подсказка, снизу журнал.
 Игрок вводит текстовые команды; они идут в GameFacade::processInput.
 Служебные слова программы (не игры): scenarios, new, quit.
 Сценарии запускаются на весь экран и идут по шагам (ScenarioScreen):
@@ -1237,6 +1245,275 @@ void scenLogSwitchFormat() {
     screen.run();
 }
 
+// ===================== Сценарии ЛР5 =====================
+// после load фасад держит ДРУГОЙ мир: экран сценария спрашивает game.world() при каждой отрисовке,
+// а не хранит ссылку на старый мир, как setWorldView
+void setGameView(ScenarioScreen& screen, const GameFacade& game) {
+    screen.setView(
+        [&game]() {
+            Lines lines = ui::mapLines(game.world());
+            lines.push_back("");
+            append(lines, ui::shortLegendLines());
+            return lines;
+        },
+        [&game]() {
+            Lines lines = {ui::baseLine(game.world()) + "   ход " + std::to_string(game.world().turn())};
+            append(lines, ui::buildingLines(game.world()));
+            append(lines, ui::unitLines(game.world()));
+            return lines;
+        });
+}
+
+// мир для сохранения: объекты всех видов, юнит, кузница со складом, изученная технология, пять ходов
+// возвращает ID мечника; команды идут через processInput — как их ввёл бы игрок
+int prepareSaveWorld(GameFacade& game) {
+    game.placeObject(7, 0, std::make_unique<TreasureChest>());
+    game.placeObject(8, 6, std::make_unique<Trap>());
+    game.placeObject(4, 4, std::make_unique<Altar>());
+    game.placeObject(9, 2, std::make_unique<EnergySource>());
+    play(game, "create unit swordsman at 5,5");
+    int swordsman = unitIdAt(game, 5, 5);
+    play(game, "move unit " + std::to_string(swordsman) + " to 5,7");
+    play(game, "build forge at 3,3");
+    play(game, "distribute 50 to " + std::to_string(game.world().base().buildings().front().id()));
+    play(game, "research armor_upgrade"); // платит склад кузницы: 50 -> 10
+    return swordsman;
+}
+
+// показать заголовок и начало тела файла сохранения
+void printSaveFile(const std::string& fileName, std::size_t count) {
+    Lines lines = readFileLines(fileName);
+    std::cout << "  " << fileName << " (первые строки):\n";
+    for (std::size_t i = 0; i < lines.size() && i < count; ++i) {
+        std::cout << "  " << ui::paint(lines[i], i < 3 ? "1" : "90") << "\n";
+    }
+}
+
+// весь файл в строку — байты как есть
+std::string readBytes(const std::string& fileName) {
+    std::ifstream file(fileName, std::ios::binary); // RAII
+    std::ostringstream bytes;
+    bytes << file.rdbuf();
+    return bytes.str();
+}
+
+// заменить один байт файла на месте; std::fstream закроется на выходе из функции (RAII)
+bool patchByte(const std::string& fileName, std::size_t offset, char value) {
+    std::fstream file(fileName, std::ios::in | std::ios::out | std::ios::binary);
+    if (!file) {
+        return false;
+    }
+    file.seekp(static_cast<std::streamoff>(offset));
+    file.put(value);
+    return static_cast<bool>(file);
+}
+
+// копия файла с заменённым фрагментом — для разных видов порчи
+bool writeCorrupted(const std::string& from, const std::string& to, const std::string& what, const std::string& with) {
+    std::string bytes = readBytes(from);
+    std::size_t at = bytes.find(what);
+    if (at == std::string::npos) {
+        return false;
+    }
+    bytes.replace(at, what.size(), with);
+    std::ofstream file(to, std::ios::binary | std::ios::trunc); // RAII
+    file << bytes;
+    return static_cast<bool>(file);
+}
+
+std::size_t countLines(const Lines& lines, const std::string& text) {
+    return static_cast<std::size_t>(std::count_if(lines.begin(), lines.end(), [&text](const std::string& line) {
+        return line.find(text) != std::string::npos;
+    }));
+}
+
+// 19. Сохранение текущего состояния
+void scenSave() {
+    const std::string kFile = "game1.sav";
+    ScenarioScreen screen("ЛР5 · 19. Сохранение: save " + kFile);
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    setGameView(screen, game);
+
+    screen.addStep("Игра: юнит, ход, кузница, склад, исследование",
+        "Готовим мир, где есть все пять категорий: юниты, база со зданием и складом, карта с лесом и болотом, "
+        "нейтральные объекты всех четырёх видов, прогресс (ход и изученная технология). Каждая успешная "
+        "команда игрока — один ход.",
+        [&]() {
+            int swordsman = prepareSaveWorld(game);
+            std::cout << ui::check(unitIdAt(game, 5, 7) == swordsman && game.world().turn() == 5
+                                       && game.world().base().isResearched(Technology::ArmorUpgrade),
+                                   "мечник в (5, 7), доспехи изучены, ход 5") << "\n";
+        });
+    screen.addStep("save " + kFile,
+        "SaveHandler -> SaveCommand -> GameFacade::saveGame: createMemento() снимает данные мира в GameMemento, "
+        "GameSaver пишет заголовок (сигнатура, версия, CRC-32) и JSON через AtomicFileWriter: сначала во "
+        "временный .tmp, потом одним rename на место. Мир при сохранении не меняется.",
+        [&]() {
+            std::remove(kFile.c_str());
+            std::string before = snapshot(game);
+            ActionResult result = play(game, "save " + kFile);
+            printSaveFile(kFile, 14);
+            std::cout << ui::check(result.ok() && FileValidator::validate(kFile) && snapshot(game) == before,
+                                   "файл записан и проходит проверку; мир не изменился") << "\n";
+        });
+    screen.run();
+}
+
+// 20. Загрузка сохранённого состояния в другой, свежий мир
+void scenLoad() {
+    const std::string kFile = "game1.sav";
+    ScenarioScreen screen("ЛР5 · 20. Загрузка: load " + kFile + ", stats units");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits); // на экране — этот, пока пустой мир
+    setGameView(screen, game);
+    std::string savedUnits;
+    std::string savedObjects;
+    std::uint32_t savedChecksum = 0;
+
+    screen.addStep("Другой мир делает ход и сохраняется",
+        "Сценарий не зависит от 19-го: в стороне создаётся мир A, играется, сохраняется в " + kFile
+        + ". Запоминаем его юнитов, объекты и контрольную сумму. На экране — мир B: пустой.",
+        [&]() {
+            GameFacade other(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+            other.setLogger("null", ""); // мир A играет молча
+            {
+                OutputCapture quiet; // команды мира A не печатаем
+                prepareSaveWorld(other);
+            }
+            ActionResult result = other.saveGame(kFile);
+            savedUnits = other.getStats(StatsSection::Units).message();
+            savedObjects = other.getStats(StatsSection::Objects).message();
+            savedChecksum = other.createMemento().checksum();
+            std::cout << "  мир A сохранён: " << result.message() << "\n";
+            std::cout << "  юниты мира A:\n  " << savedUnits << "\n";
+            std::cout << ui::check(result.ok() && game.world().base().unitCount() == 0, "мир B пока пуст") << "\n";
+        });
+    screen.addStep("load " + kFile,
+        "GameLoader читает файл (RAII), FileValidator проверяет сигнатуру, версию и CRC-32, JSON разбирается и "
+        "проверяется полностью, получается GameMemento. GameFacade::restore собирает из него НОВЫЙ мир в стороне "
+        "и только потом подменяет старый: unique_ptr переставляется одной операцией без исключений.",
+        [&]() {
+            ActionResult result = play(game, "load " + kFile);
+            std::cout << ui::check(result.ok() && game.createMemento().checksum() == savedChecksum,
+                                   "загружено; снимок мира B совпадает с сохранённым байт в байт") << "\n";
+        });
+    screen.addStep("stats units, stats objects",
+        "Позиции, hp, атака и броня (с бонусом исследования), ID юнитов и объектов, использованность объектов — "
+        "такие же, как в мире A.",
+        [&]() {
+            ActionResult units = play(game, "stats units");
+            ActionResult objects = play(game, "stats objects");
+            std::cout << ui::check(units.message() == savedUnits && objects.message() == savedObjects,
+                                   "юниты и объекты совпадают с миром A") << "\n";
+        });
+    screen.run();
+}
+
+// 21. Загрузка повреждённого файла
+void scenLoadCorrupted() {
+    const std::string kFile = "game1.sav";
+    const std::string kBroken = "game1_broken.sav";
+    ScenarioScreen screen("ЛР5 · 21. Загрузка повреждённого файла");
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    setGameView(screen, game);
+    int swordsman = -1;
+
+    screen.addStep("save " + kFile + ", затем ещё ход",
+        "Сохраняем мир, потом делаем ход: теперь мир отличается от файла — так видно, что неудачная загрузка "
+        "ничего в нём не меняет.",
+        [&]() {
+            swordsman = prepareSaveWorld(game);
+            ActionResult result = play(game, "save " + kFile);
+            play(game, "move unit " + std::to_string(swordsman) + " to 6,6");
+            std::cout << ui::check(result.ok() && unitIdAt(game, 6, 6) == swordsman, "сохранено; мечник ушёл в (6, 6)")
+                      << "\n";
+        });
+    screen.addStep("Портим один байт в " + kFile,
+        "Как «читер» в редакторе: hp мечника 100 -> 900. Меняется ровно один байт тела; заголовок не тронут. "
+        "Файл открывается std::fstream и закрывается сам на выходе из функции (RAII).",
+        [&]() {
+            std::string bytes = readBytes(kFile);
+            std::size_t at = bytes.find("\"health\": 100");
+            bool patched = at != std::string::npos && patchByte(kFile, at + 10, '9');
+            std::cout << "  байт " << at + 10 << ": '1' -> '9'\n";
+            std::cout << ui::check(patched && !FileValidator::validate(kFile), "файл больше не проходит проверку")
+                      << "\n";
+        });
+    screen.addStep("load " + kFile,
+        "FileValidator считает CRC-32 тела и сравнивает с заголовком — не совпало. Загрузка отменяется ДО разбора "
+        "JSON; журнал пишет ERROR из источника LOAD; мир остаётся прежним (мечник в (6, 6)).",
+        [&]() {
+            std::string before = snapshot(game);
+            Lines lines = playCaptured(game, "load " + kFile);
+            std::cout << ui::check(hasLine(lines, "контрольная сумма не совпадает") && hasLine(lines, "[ERROR] [LOAD]")
+                                       && snapshot(game) == before,
+                                   "отказ с причиной; мир не изменился") << "\n";
+        });
+    screen.addStep("Другие виды порчи",
+        "Чужая сигнатура и неизвестная версия формата ловятся ещё раньше — по строкам заголовка.",
+        [&]() {
+            std::string before = snapshot(game);
+            bool signature = writeCorrupted(kFile, kBroken, "GAME_SAVE_V1", "GAME_SAVE_V9");
+            Lines first = playCaptured(game, "load " + kBroken);
+            bool version = writeCorrupted(kFile, kBroken, "version 1", "version 2");
+            Lines second = playCaptured(game, "load " + kBroken);
+            std::remove(kBroken.c_str());
+            std::cout << ui::check(signature && version && hasLine(first, "это не файл сохранения")
+                                       && hasLine(second, "версия формата 2 не поддерживается")
+                                       && snapshot(game) == before,
+                                   "оба файла отклонены; мир не изменился") << "\n";
+        });
+    screen.run();
+}
+
+// 22. Сохранение во время игры и продолжение без перезапуска
+void scenSaveAttackLoad() {
+    const std::string kFile = "mid.sav";
+    ScenarioScreen screen("ЛР5 · 22. save " + kFile + ", attack, load " + kFile);
+    GameFacade game(kLab3Layout, kBaseX, kBaseY, kLab3MaxUnits);
+    setGameView(screen, game);
+    int swordsman = -1;
+    int crossbowman = -1;
+    std::string attack;
+
+    screen.addStep("Два юнита, save " + kFile,
+        "Арбалетчик (атака 50) и мечник (hp 100, броня 5). Сохраняемся посреди игры.",
+        [&]() {
+            play(game, "create unit swordsman at 5,5");
+            play(game, "create unit crossbowman at 4,4");
+            swordsman = unitIdAt(game, 5, 5);
+            crossbowman = unitIdAt(game, 4, 4);
+            attack = "attack unit " + std::to_string(crossbowman) + " target " + std::to_string(swordsman);
+            ActionResult result = play(game, "save " + kFile);
+            std::cout << ui::check(result.ok() && game.world().turn() == 2, "сохранено на ходу 2") << "\n";
+        });
+    screen.addStep("attack: мечник ранен",
+        "Игра продолжается после сохранения как обычно.",
+        [&]() {
+            play(game, attack);
+            std::cout << ui::check(unitAt(game, 5, 5)->health() == 55 && game.world().turn() == 3,
+                                   "hp мечника 55, ход 3") << "\n";
+        });
+    screen.addStep("load " + kFile,
+        "Мир заменяется целиком: мечник снова с hp 100, ход снова 2. ID юнитов прежние — команды с этими ID "
+        "работают дальше без перезапуска программы.",
+        [&]() {
+            ActionResult result = play(game, "load " + kFile);
+            std::cout << ui::check(result.ok() && unitIdAt(game, 5, 5) == swordsman
+                                       && unitAt(game, 5, 5)->health() == 100 && game.world().turn() == 2,
+                                   "hp 100, ход 2, ID прежние") << "\n";
+        });
+    screen.addStep("attack ещё раз: подписки восстановлены один раз",
+        "Связи юнитов (журнал UnitLogObserver и база) не хранятся в файле: при сборке мира база подписывается на "
+        "каждого юнита заново, ровно один раз. Одна атака — одна запись UNIT и одна COMBAT, без дублей.",
+        [&]() {
+            Lines lines = playCaptured(game, attack);
+            std::cout << ui::check(countLines(lines, "[UNIT:Crossbowman]") == 1 && countLines(lines, "[COMBAT]") == 1
+                                       && unitAt(game, 5, 5)->health() == 55,
+                                   "по одной записи UNIT и COMBAT; hp 55") << "\n";
+        });
+    screen.run();
+}
+
 // ===================== Ввод =====================
 // читает строку целиком: так в потоке не остаётся лишних '\n', и Enter работает предсказуемо
 // false — ввод закончился (EOF)
@@ -1268,7 +1545,7 @@ std::string trim(const std::string& text) {
 }
 
 // ===================== Сценарии на весь экран =====================
-constexpr int kScenarioCount = 18;
+constexpr int kScenarioCount = 22;
 
 // каждый сценарий сам показывает свои шаги и ждёт Enter
 void runScenario(int number) {
@@ -1291,6 +1568,10 @@ void runScenario(int number) {
         case 16: scenLogFileJson(); break;
         case 17: scenLogAlertAndNull(); break;
         case 18: scenLogSwitchFormat(); break;
+        case 19: scenSave(); break;
+        case 20: scenLoad(); break;
+        case 21: scenLoadCorrupted(); break;
+        case 22: scenSaveAttackLoad(); break;
         default: break; // номер уже проверен в main
     }
 }
@@ -1320,6 +1601,11 @@ std::vector<std::string> scenarioLines() {
         " 16  журнал: файл, JSON",
         " 17  ALERT, null и обратно",
         " 18  формат на лету: CSV -> текст",
+        ui::paint("ЛР5", "1"),
+        " 19  сохранение: save game1.sav",
+        " 20  загрузка: load + stats units",
+        " 21  повреждённый файл",
+        " 22  save, attack, load",
         "",
         ui::paint(" номер + Enter — запустить", "90"),
         ui::paint(" пустой Enter — назад", "90"),
@@ -1377,7 +1663,7 @@ std::vector<std::string> sidePanel(const GameFacade& game) {
         researched += base.isResearched(info.technology) ? 1 : 0;
     }
     std::vector<std::string> lines = {
-        ui::paint("БАЗА", "1"),
+        ui::paint("БАЗА", "1") + "   ход " + std::to_string(game.world().turn()),
         " юнитов " + std::to_string(base.unitCount()) + "/" + std::to_string(base.maxUnits())
             + "   изучено " + std::to_string(researched) + "/" + std::to_string(allTechnologies().size()),
         " ресурсы " + std::to_string(base.resources()) + " (всего " + std::to_string(base.totalResources()) + ")",
@@ -1392,6 +1678,7 @@ std::vector<std::string> sidePanel(const GameFacade& game) {
         "        research|objects|unit <id>]",
         " set_logger console|null|file <имя>",
         " set_format text|json|csv",
+        " save <файл>   load <файл>",
         "",
         ui::paint("ПРОГРАММА", "1"),
         " scenarios  new  quit",
@@ -1406,9 +1693,10 @@ std::vector<std::string> sidePanel(const GameFacade& game) {
 int main() {
     std::unique_ptr<GameFacade> game = makeGame();
     std::deque<std::string> journal = {
-        "ЛР4: введите команду, например «create unit swordsman at 3,2», или help.",
+        "ЛР5: введите команду, например «create unit swordsman at 3,2», или help.",
         "журнал: set_logger console|null|file <имя>, set_format text|json|csv.",
-        "scenarios — сценарии ЛР1–ЛР4, new — новый мир, quit — выход.",
+        "save <файл> / load <файл> — сохранить и загрузить игру в любой момент.",
+        "scenarios — сценарии ЛР1–ЛР5, new — новый мир, quit — выход.",
     };
 
     while (true) {

@@ -17,13 +17,19 @@ class NeutralObject;
 // единая точка входа для всего, что делает игрок
 class GameFacade {
 private:
+    // порядок важен: мир держит ссылку на журнал — журнал объявлен раньше и живёт дольше
     LoggingProxy logger_;
-    GameMediator mediator_;
+    // ЛР5: мир за указателем — загрузка собирает НОВЫЙ мир в стороне и подменяет указатель целиком
+    // GameMediator не копируется и не перемещается (база держит ссылки на его поля), а указатель — да
+    std::unique_ptr<GameMediator> mediator_;
     std::unique_ptr<Handler> chain_; // первое звено, оно же владеет остальными
 
     static std::unique_ptr<Handler> buildChain();
 
     void logUser(LogLevel level, const std::string& message);
+
+    // ЛР5: успешное игровое действие засчитывается как ход; отказ — нет
+    ActionResult countTurn(ActionResult result);
 
 public:
     GameFacade(const std::vector<std::string>& layout, int baseX, int baseY, int baseMaxUnits);
@@ -51,6 +57,17 @@ public:
     ActionResult distributeResources(int buildingId, int amount);
     ActionResult produceUnit(UnitType type, int buildingId, std::optional<Cell> at);
 
+    // ===== ЛР5: паттерн «Снимок», роль Originator (GameEngine в ТЗ) =====
+    // снимок всего мира; мир не меняется
+    GameMemento createMemento() const;
+    // полная замена мира снимком; строгая гарантия: новый мир собирается в стороне,
+    // противоречие в снимке -> SaveError, а текущий мир остаётся как был
+    void restore(const GameMemento& memento);
+
+    // команды save / load: файл + журнал SAVE / LOAD; ошибка -> ActionResult::failure, мир не изменён
+    ActionResult saveGame(const std::string& fileName);
+    ActionResult loadGame(const std::string& fileName);
+
     // запросы
     ActionResult getStats(StatsSection section) const;
     ActionResult getUnitStats(int unitId) const;
@@ -60,5 +77,7 @@ public:
     bool placeObject(int x, int y, std::unique_ptr<NeutralObject> object);
 
     // мир только для чтения
+    // ЛР5: после успешного load это уже ДРУГОЙ объект — ссылку не хранить между командами,
+    // а брать заново: game.world()
     const GameMediator& world() const;
 };

@@ -4,7 +4,7 @@
 #include "units/Unit.h"
 
 EnergySource::EnergySource(int amount)
-    : NeutralObject(std::make_unique<HealStrategy>(amount)) {}
+    : NeutralObject(std::make_unique<HealStrategy>(amount)), amount_(amount) {}
 
 bool EnergySource::interact(Unit& unit, Base& base) {
     if (!unit.isAlive()) {
@@ -25,4 +25,13 @@ char EnergySource::symbol() const {
 
 bool EnergySource::isActive() const {
     return true;
+}
+
+
+NeutralObjectType EnergySource::objectType() const {
+    return NeutralObjectType::EnergySource;
+}
+
+int EnergySource::power() const {
+    return amount_;
 }

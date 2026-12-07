@@ -7,6 +7,7 @@
 #include "attributes/Attack.h"
 #include "attributes/Health.h"
 #include "observer/IObservable.h"
+#include "save/RestoreKey.h"
 
 // категория войск
 // по ней алтарь выбирает стратегию
@@ -88,6 +89,17 @@ public:
     void setArmorBonus(int bonus);
 
     void setUpgradeBonus(int attack, int armor);
+
+    // прежний ID и текущее hp юнита из снимка
+    // вызывать сразу после создания фабрикой — до поля и подписок: событий не шлёт, журнал молчит
+    // только загрузка мира (нужен RestoreKey); id > 0, 0 < health <= maxHealth — иначе исключение
+    void restore(const RestoreKey& key, int id, int health);
+
+    // какой ID получится следующий созданный юнит - сохраняется в снимок
+    static int nextId();
+
+    // счетчик ID не меньше next
+    static void reserveIds(int next);
 
     // проверка здоровья юнита
     bool isAlive() const;
